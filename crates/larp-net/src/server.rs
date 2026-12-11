@@ -17,7 +17,7 @@
 //! the pipes: resource bundles, events both ways (limited per player,
 //! [`Limit`]), command lines and notices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -298,6 +298,10 @@ struct Hub {
     /// Every player runs their own people: no one is told to show another's.
     own_peds: bool,
     next_id: u32,
+    /// Players allowed at once. `set_max_players` changes it while running.
+    max_players: usize,
+    /// Keys (lowercase hex) refused admission: `ban` and `unban` keep it.
+    bans: BTreeSet<String>,
     /// Each player's id, by key, for as long as the server runs: a player
     /// who comes back (a game reloaded, crashed or lost its network) gets
     /// the same id, so the others' puppets, hits and objects stay theirs.
@@ -565,11 +569,13 @@ fn hub(s: &Shared) -> std::sync::MutexGuard<'_, Hub> {
 }
 
 /// A started server: where it listens, its certificate's fingerprint, and
-/// the task serving.
+/// the task serving. Cloning one is cheap and shares the server: another
+/// program's tasks (the control channel) hold a clone to ask and to act.
+#[derive(Clone)]
 pub struct Server {
     pub addr: SocketAddr,
     pub fingerprint: String,
-    pub task: tokio::task::JoinHandle<()>,
+    pub task: std::sync::Arc<tokio::task::JoinHandle<()>>,
     hub: Shared,
     log: Log,
 }
@@ -620,6 +626,56 @@ impl Server {
             (self.log)(format!("object {id} removed"));
         }
         gone
+    }
+
+    /// How many players may be in at once.
+    pub fn max_players(&self) -> usize {
+        self.handle().max_players()
+    }
+
+    /// Sets how many players may be in at once; the next join sees it.
+    pub fn set_max_players(&self, n: usize) -> usize {
+        self.handle().set_max_players(n)
+    }
+
+    /// The keys (lowercase hex) banned now.
+    pub fn bans(&self) -> Vec<String> {
+        self.handle().bans()
+    }
+
+    /// Replaces the bans (the server's `bans.json`, read at startup).
+    pub fn set_bans(&self, keys: impl IntoIterator<Item = String>) {
+        self.handle().set_bans(keys)
+    }
+
+    /// Bans `key` (a player's public key, hex): whether it is new.
+    pub fn add_ban(&self, key: &str) -> bool {
+        self.handle().add_ban(key)
+    }
+
+    /// Lifts the ban on `key`, if there is one.
+    pub fn remove_ban(&self, key: &str) -> bool {
+        self.handle().remove_ban(key)
+    }
+
+    /// Whether `key` is banned.
+    pub fn is_banned(&self, key: &str) -> bool {
+        self.handle().is_banned(key)
+    }
+
+    /// Closes player `id`'s connection with `reason`.
+    pub fn kick(&self, id: u32, reason: &str) -> bool {
+        self.handle().kick(id, reason)
+    }
+
+    /// Player `id`, and where they last were.
+    pub fn player(&self, id: u32) -> Option<(PlayerInfo, Option<[f32; 3]>)> {
+        self.handle().player(id)
+    }
+
+    /// A line in player `id`'s game.
+    pub fn notice(&self, id: u32, text: &str) {
+        self.handle().notice(id, text)
     }
 }
 
@@ -750,6 +806,44 @@ impl Handle {
         conn.is_some()
     }
 
+    /// How many players may be in at once.
+    pub fn max_players(&self) -> usize {
+        hub(&self.hub).max_players
+    }
+
+    /// Sets how many players may be in at once; the next join sees it.
+    pub fn set_max_players(&self, n: usize) -> usize {
+        hub(&self.hub).max_players = n;
+        (self.log)(format!("max players: {n}"));
+        n
+    }
+
+    /// The keys (lowercase hex) banned now.
+    pub fn bans(&self) -> Vec<String> {
+        hub(&self.hub).bans.iter().cloned().collect()
+    }
+
+    /// Replaces the bans (the server's `bans.json`, read at startup).
+    pub fn set_bans(&self, keys: impl IntoIterator<Item = String>) {
+        hub(&self.hub).bans = keys.into_iter().map(|k| k.trim().to_ascii_lowercase()).filter(|k| !k.is_empty()).collect();
+    }
+
+    /// Bans `key` (a player's public key, hex): returns whether it is new.
+    pub fn add_ban(&self, key: &str) -> bool {
+        let key = key.trim().to_ascii_lowercase();
+        !key.is_empty() && hub(&self.hub).bans.insert(key)
+    }
+
+    /// Lifts the ban on `key`, if there is one.
+    pub fn remove_ban(&self, key: &str) -> bool {
+        hub(&self.hub).bans.remove(&key.trim().to_ascii_lowercase())
+    }
+
+    /// Whether `key` is banned.
+    pub fn is_banned(&self, key: &str) -> bool {
+        hub(&self.hub).bans.contains(&key.trim().to_ascii_lowercase())
+    }
+
     /// Players run `bundle` from now (a new resource, or new files for one
     /// they run): everyone in is told at once.
     pub fn start_resource(&self, bundle: Bundle) {
@@ -783,6 +877,8 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
+        max_players: options.max_players,
+        bans: BTreeSet::new(),
         ids: std::collections::HashMap::new(),
         zones: std::collections::HashMap::new(),
         peers: BTreeMap::new(),
@@ -803,12 +899,12 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let task = tokio::spawn(async move {
         let keeper = tokio::spawn(keep(hub2.clone(), log2.clone()));
         while let Some(incoming) = endpoint.accept().await {
-            let (shared, log, max) = (hub2.clone(), log2.clone(), options.max_players);
+            let (shared, log) = (hub2.clone(), log2.clone());
             tokio::spawn(async move {
                 let from = incoming.remote_address();
                 match incoming.await {
                     Ok(conn) => {
-                        if let Err(e) = serve(conn, shared, log.clone(), max).await {
+                        if let Err(e) = serve(conn, shared, log.clone()).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -818,7 +914,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         }
         keeper.abort();
     });
-    Ok(Server { addr, fingerprint, task, hub: shared, log })
+    Ok(Server { addr, fingerprint, task: std::sync::Arc::new(task), hub: shared, log })
 }
 
 /// Every second: who runs each group's population; every couple of
@@ -1223,7 +1319,7 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
     (owner, None)
 }
 
-async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize) -> Result<(), Error> {
+async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     let Some(ClientMsg::Hello { name, key, version, outfits,street }) = read_msg::<ClientMsg>(&mut recv).await? else {
@@ -1233,13 +1329,21 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let supplied_name = name;
     let name: String = supplied_name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
     let gated = hub(&shared).character_names.is_some();
+    // The limits and the bans, as they stand this moment: `maxplayers`,
+    // `ban` and `unban` change them while the server runs.
+    let (full, banned) = {
+        let h = hub(&shared);
+        (h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players, h.bans.contains(&key))
+    };
     let problem = if version < VERSION {
         Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
     } else if version > VERSION {
         Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
+    } else if banned {
+        Some("you are banned from this server".into())
     } else if name.is_empty() && !gated {
         Some("no name".into())
-    } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
+    } else if full {
         Some("the server is full".into())
     } else {
         None
@@ -1271,7 +1375,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let mut h = hub(&shared);
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
-        if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {
+        if h.bans.contains(&key) {
+            return Err("you are banned from this server".into());
+        }
+        if h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players {
             return Err("the server is full".into());
         }
         let name = match &mut h.character_names {

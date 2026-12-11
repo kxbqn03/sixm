@@ -2446,6 +2446,7 @@ dependencies = [
  "clap",
  "larp-net",
  "mlua",
+ "ring",
  "serde",
  "serde_json",
  "sixm-script",

@@ -58,6 +58,7 @@
 use std::time::{Duration, Instant};
 
 mod config;
+mod control;
 mod links;
 mod resources;
 
@@ -120,6 +121,9 @@ struct Args {
     /// A player's public key (hex) that may run restricted commands; repeatable.
     #[arg(long)]
     admin: Vec<String>,
+    /// Where the manager reaches the server: `127.0.0.1:30121` by default when given; off when not.
+    #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:30121")]
+    control: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -287,7 +291,8 @@ fn main() {
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
-            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names)
+            let bans_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("bans.json");
+            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -406,7 +411,7 @@ fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str)
 
 /// A line typed into the server, if it is the server's own (else the
 /// resources').
-fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Option<String> {
+fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::Path, line: &str) -> Option<String> {
     let (cmd, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(c, r)| (c, r.trim()));
     Some(match cmd {
         "" => String::new(),
@@ -430,6 +435,73 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             format!("{} players: {}", p.len(), names.join(", "))
         }
         "admin" | "admins" => admin_command(server, admins, rest),
+        "kick" => {
+            let (who, reason) = rest.split_once(' ').map_or((rest, ""), |(a, b)| (a, b.trim()));
+            match find_player(server, who) {
+                None => format!("no player `{who}` in (`players` lists them)"),
+                Some(p) => {
+                    let reason = if reason.is_empty() { "kicked by an admin" } else { reason };
+                    if server.kick(p.id, reason) {
+                        format!("#{} {} kicked: {reason}", p.id, p.name)
+                    } else {
+                        format!("#{} {} left already", p.id, p.name)
+                    }
+                }
+            }
+        }
+        "ban" => {
+            let (who, reason) = rest.split_once(' ').map_or((rest, ""), |(a, b)| (a, b.trim()));
+            let (key, name) = match find_player(server, who) {
+                Some(p) => (p.key.clone(), p.name.clone()),
+                None if who.trim().len() >= 32 => (who.trim().to_ascii_lowercase(), String::new()),
+                None => return Some(format!("no player `{who}` in, and `{who}` is no key")),
+            };
+            match control::ban(bans, &key, &name, reason) {
+                Ok(list) => {
+                    server.set_bans(control::ban_keys(&list));
+                    let kicked = find_player(server, &key).is_some_and(|p| server.kick(p.id, if reason.is_empty() { "banned" } else { reason }));
+                    format!("{}{} banned ({} bans in {})", if name.is_empty() { key.clone() } else { name }, if kicked { " and kicked" } else { "" }, list.len(), bans.display())
+                }
+                Err(e) => format!("not saved: {e}"),
+            }
+        }
+        "unban" => {
+            let key = find_player(server, rest).map(|p| p.key).unwrap_or_else(|| rest.to_ascii_lowercase());
+            match control::unban(bans, &key) {
+                Ok(true) => {
+                    let list = control::read_bans(bans);
+                    server.set_bans(control::ban_keys(&list));
+                    format!("`{rest}` unbanned ({} bans left)", list.len())
+                }
+                Ok(false) => format!("`{rest}` is no ban"),
+                Err(e) => format!("not saved: {e}"),
+            }
+        }
+        "bans" => {
+            let list = control::read_bans(bans);
+            let lines: Vec<String> = list
+                .iter()
+                .map(|b| {
+                    let key = b.get("key").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let name = b.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let reason = b.get("reason").and_then(serde_json::Value::as_str).unwrap_or("");
+                    format!("{} {} {}", if name.is_empty() { "-" } else { name }, &key[..key.len().min(12)], reason)
+                })
+                .collect();
+            format!("{} bans ({})\n{}", list.len(), bans.display(), lines.join("\n"))
+        }
+        "maxplayers" => match rest.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => format!("{} now", server.set_max_players(n)),
+            Ok(_) => "at least one player".into(),
+            Err(_) => "maxplayers <n>".into(),
+        },
+        "save" => {
+            let dir = bans.parent().unwrap_or(std::path::Path::new("."));
+            match control::save_state(server, dir) {
+                Ok((file, objects, players)) => format!("saved to {} ({objects} objects, {players} players)", file.display()),
+                Err(e) => format!("not saved: {e}"),
+            }
+        }
         "objects" => {
             let o = server.objects();
             let lines: Vec<String> = o
@@ -443,6 +515,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             _ => format!("no object `{rest}`"),
         },
         "help" => "world | time HH:MM | weather <name|hex|none> | ambient on|off | players | objects | remove <id> | \
+players | kick <player> [reason] | ban <player|key> [reason] | unban <player|key> | bans | maxplayers <n> | save | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -523,6 +596,8 @@ fn serve(
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
     character_names: Option<std::path::PathBuf>,
+    bans: std::path::PathBuf,
+    control: Option<String>,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
@@ -535,6 +610,12 @@ fn serve(
             Err(e) => return eprintln!("could not start: {e}"),
         };
         server.set_own_peds(own_peds);
+        // Bans on disk, read now: the manager (and `ban`) keep the file.
+        let bans_now = control::read_bans(&bans);
+        server.set_bans(control::ban_keys(&bans_now));
+        if let Some(addr) = &control {
+            control::spawn(server.clone(), addr.clone(), bans.clone());
+        }
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} world: {}", stamp(), show(&server.world()));
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
@@ -595,7 +676,7 @@ fn serve(
                 }
                 line = lines.recv(), if console => match line {
                     Some(line) => {
-                        let said = admin(&server, &admins, &line).unwrap_or_else(|| resources.console(&line));
+                        let said = admin(&server, &admins, &bans, &line).unwrap_or_else(|| resources.console(&line));
                         if !said.is_empty() {
                             println!("{} {said}", stamp());
                         }

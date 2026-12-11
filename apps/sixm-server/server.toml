@@ -25,6 +25,11 @@ key = "sixm-server.key"
 # Admins (who may run restricted commands, such as /say) are in admins.txt:
 # type `admin add <player>` into the server while they are in.
 
+# A local control channel for a manager program (SixM-Manager): JSON lines on
+# this TCP address, the token in control.token beside the server key. Only
+# 127.0.0.1 is accepted. Off when unset.
+# control = "127.0.0.1:30121"
+
 [list]
 # true: put this server on the public server list, where players find it.
 enabled = false

@@ -63,6 +63,8 @@ pub struct Config {
     first_join: Option<bool>,
     resources: Option<String>,
     key: Option<String>,
+    /// Where the manager reaches the server (`127.0.0.1:30121`); off when absent.
+    control: Option<String>,
     #[serde(default)]
     list: ListConfig,
 }
@@ -110,6 +112,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     take!(resources);
     take!(first_join);
     take!(key);
+    if let Some(v) = c.control
+        && !flag("control")
+    {
+        args.control = Some(v);
+    }
     if let Some(w) = c.weather
         && !flag("weather")
     {
