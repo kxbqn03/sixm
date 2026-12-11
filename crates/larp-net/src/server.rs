@@ -86,7 +86,7 @@ pub trait Scripts: Send + Sync {
 /// How long an impact waits for the resources' verdict.
 pub const IMPACT_WAIT: Duration = Duration::from_millis(25);
 /// A player gets the states of entities this near (m) them, and of no others.
-pub const RELEVANT: f32 = 400.0;
+pub const RELEVANT: f32 = 700.0;
 /// Players farther than that get a player's state this often all the same,
 /// so their games know where everyone is (`/tp`).
 pub const FAR_EVERY: Duration = Duration::from_secs(1);
@@ -111,7 +111,7 @@ impl Default for ServerOptions {
 }
 
 /// Objects one player may have at once.
-pub const MAX_OBJECTS_EACH: usize = 16;
+pub const MAX_OBJECTS_EACH: usize = 48;
 /// NPCs one player's game may share at once.
 pub const MAX_PEDS_EACH: usize = 96;
 /// Parked cars one player's game may share at once.
@@ -124,19 +124,26 @@ fn ambient(o: &NetObject) -> bool {
 /// Players this close (m) share one population: the earliest of them (the
 /// lowest id) runs it, the others show clones of its people. One farther
 /// than [`POPULATION_LEAVE`] from its leader runs its own again.
-pub const POPULATION_JOIN: f32 = 400.0;
-pub const POPULATION_LEAVE: f32 = 500.0;
+pub const POPULATION_JOIN: f32 = 700.0;
+pub const POPULATION_LEAVE: f32 = 800.0;
 /// An NPC or parked car this far (m) from its owner leaves that owner.
-pub const PED_FAR: f32 = 280.0;
+pub const PED_FAR: f32 = 420.0;
 /// An NPC goes on in a player's game within this (m) of it, when its owner
 /// leaves it behind or leaves.
-pub const PED_HANDOVER: f32 = 200.0;
+pub const PED_HANDOVER: f32 = 300.0;
 /// An owner this far (m) from its object hands it to a player within
 /// [`HANDOVER_NEAR`] of it, if there is one.
-pub const HANDOVER_FAR: f32 = 250.0;
-pub const HANDOVER_NEAR: f32 = 100.0;
+pub const HANDOVER_FAR: f32 = 400.0;
+pub const HANDOVER_NEAR: f32 = 160.0;
 /// A player asking for an object gets it within this distance (m) of it.
-pub const TAKE_WITHIN: f32 = 15.0;
+pub const TAKE_WITHIN: f32 = 8.0;
+/// An object that just changed hands stays its new owner's for this long
+/// against other players who are near it: a car is grabbed once, not turned
+/// over twice a second by everyone standing beside it.
+pub const TAKE_HOLD: Duration = Duration::from_secs(12);
+/// How near (m) an owner must still be for [`TAKE_HOLD`] to keep their object
+/// from others: one who drove off leaves their car to be taken.
+pub const TAKE_HOLD_FAR: f32 = 30.0;
 /// How often the world is sent again, so clocks don't drift apart.
 const WORLD_EVERY: Duration = Duration::from_secs(60);
 /// How long a player who said [`ClientMsg::Away`] keeps their place: the
@@ -302,6 +309,9 @@ struct Hub {
     max_players: usize,
     /// Keys (lowercase hex) refused admission: `ban` and `unban` keep it.
     bans: BTreeSet<String>,
+    /// The password a game must send in its hello, when the server has one:
+    /// `password` changes it while running (a server without a password is open).
+    password: Option<String>,
     /// Each player's id, by key, for as long as the server runs: a player
     /// who comes back (a game reloaded, crashed or lost its network) gets
     /// the same id, so the others' puppets, hits and objects stay theirs.
@@ -321,11 +331,15 @@ struct Hub {
     scripts: Option<Arc<dyn Scripts>>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
+    /// Who took an object last, and when: [`TAKE_HOLD`] keeps another player
+    /// from taking it off an owner who is still near it.
+    object_hold: BTreeMap<u32, (u32, Instant)>,
 }
 
 impl Hub {
     fn remove_object(&mut self, id: u32) -> Option<NetObject> {
         self.object_relays.remove(&id);
+        self.object_hold.remove(&id);
         self.objects.remove(&id)
     }
     fn world_now(&self) -> World {
@@ -663,6 +677,21 @@ impl Server {
         self.handle().is_banned(key)
     }
 
+    /// The password games must send in their hello, if there is one.
+    pub fn password(&self) -> Option<String> {
+        self.handle().password()
+    }
+
+    /// Sets the password (`None` or `""`: none) for the next joins.
+    pub fn set_password(&self, password: Option<&str>) -> Option<String> {
+        self.handle().set_password(password)
+    }
+
+    /// Whether `given` is the password this server wants.
+    pub fn password_ok(&self, given: Option<&str>) -> bool {
+        self.handle().password_ok(given)
+    }
+
     /// Closes player `id`'s connection with `reason`.
     pub fn kick(&self, id: u32, reason: &str) -> bool {
         self.handle().kick(id, reason)
@@ -844,6 +873,30 @@ impl Handle {
         hub(&self.hub).bans.contains(&key.trim().to_ascii_lowercase())
     }
 
+    /// The password games must send in their hello, if the server has one.
+    pub fn password(&self) -> Option<String> {
+        hub(&self.hub).password.clone()
+    }
+
+    /// Sets the password (an empty string or `None`: none) for the next joins.
+    pub fn set_password(&self, password: Option<&str>) -> Option<String> {
+        let password = password.map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+        hub(&self.hub).password = password.clone();
+        (self.log)(match &password {
+            Some(_) => "the server now needs a password".to_string(),
+            None => "the server takes anyone: no password".to_string(),
+        });
+        password
+    }
+
+    /// Whether `given` is the password this server wants (none: anyone).
+    pub fn password_ok(&self, given: Option<&str>) -> bool {
+        match hub(&self.hub).password {
+            None => true,
+            Some(ref want) => given.is_some_and(|g| g.trim() == want.as_str()),
+        }
+    }
+
     /// Players run `bundle` from now (a new resource, or new files for one
     /// they run): everyone in is told at once.
     pub fn start_resource(&self, bundle: Bundle) {
@@ -879,6 +932,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         next_id: 1,
         max_players: options.max_players,
         bans: BTreeSet::new(),
+        password: None,
         ids: std::collections::HashMap::new(),
         zones: std::collections::HashMap::new(),
         peers: BTreeMap::new(),
@@ -887,6 +941,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         next_object: 1,
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
+        object_hold: BTreeMap::new(),
         event_limit: options.event_limit,
         character_names,
         resources: BTreeMap::new(),
@@ -1266,6 +1321,18 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
                 && claimant.street_session.is_some()
                 && !(claimant.seat_parent==Some(object) && claimant.driver_at.is_some_and(|t|t.elapsed()<Duration::from_secs(2)))
             {return (String::new(),None)}
+            // A car someone just took stays theirs a while: everyone standing
+            // beside it used to take it in turn, twice a second.
+            if let Some((holder, at)) = h.object_hold.get(&object).copied()
+                && holder != id
+                && at.elapsed() < TAKE_HOLD
+                && h.objects.get(&object).is_some_and(|o| o.owner == holder)
+                && h.peers.get(&holder).and_then(|p| p.pos).is_some_and(|q| {
+                    h.objects.get(&object).is_some_and(|o| dist(q, o.pos) <= TAKE_HOLD_FAR)
+                })
+            {
+                return (format!("#{id} may not take object {object}: #{holder} has it"), None);
+            }
             let Some(o) = h.objects.get_mut(&object) else { return (format!("#{id} asked for object {object}, gone"), None) };
             if o.owner == id {
                 return (String::new(), None);
@@ -1277,6 +1344,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             // A driver's now: kept like any car.
             o.tag &= !PARKED_TAG;
             let updated = o.clone();
+            h.object_hold.insert(object, (id, Instant::now()));
             bump(&mut h.object_window.transferred, updated.kind);
             (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: updated }))
         }
@@ -1322,7 +1390,7 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    let Some(ClientMsg::Hello { name, key, version, outfits,street }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    let Some(ClientMsg::Hello { name, key, version, outfits,street,password }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1331,9 +1399,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), 
     let gated = hub(&shared).character_names.is_some();
     // The limits and the bans, as they stand this moment: `maxplayers`,
     // `ban` and `unban` change them while the server runs.
-    let (full, banned) = {
+    let (full, banned, locked) = {
         let h = hub(&shared);
-        (h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players, h.bans.contains(&key))
+        let locked = match &h.password {
+            None => false,
+            Some(want) => !password.as_deref().is_some_and(|g| g.trim() == want.as_str()),
+        };
+        (h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players, h.bans.contains(&key), locked)
     };
     let problem = if version < VERSION {
         Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
@@ -1341,6 +1413,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), 
         Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
     } else if banned {
         Some("you are banned from this server".into())
+    } else if locked {
+        Some("this server needs a password (join with ?pw= or `connect <addr> <password>`)".into())
     } else if name.is_empty() && !gated {
         Some("no name".into())
     } else if full {
@@ -1377,6 +1451,11 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), 
         // lock together with admission, after proving the player's identity.
         if h.bans.contains(&key) {
             return Err("you are banned from this server".into());
+        }
+        if let Some(want) = &h.password
+            && !password.as_deref().is_some_and(|g| g.trim() == want.as_str())
+        {
+            return Err("this server needs a password".into());
         }
         if h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players {
             return Err("the server is full".into());

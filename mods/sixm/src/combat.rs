@@ -63,6 +63,9 @@ struct Combat {
     ai_damage_off_at: Option<Instant>,
     /// The game's max wanted level before we set it to 0 (put back on disconnect).
     wanted_before: Option<i32>,
+    /// Police answer crimes here: `police on` stops the wanted clamp, so the
+    /// game's own police come (each game's own, not the others').
+    police_on: bool,
     health_trace: HealthTrace,
 }
 
@@ -86,6 +89,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     swings_missed: 0,
     ai_damage_off_at: None,
     wanted_before: None,
+    police_on: false,
     health_trace: HealthTrace { previous: None, last_logged: None },
 });
 
@@ -96,6 +100,35 @@ fn combat() -> std::sync::MutexGuard<'static, Combat> {
 /// Whether we are dead now (our state's [`flags::DEAD`]).
 pub fn dead() -> bool {
     combat().dead.is_some()
+}
+
+/// Whether the game's own police answer crimes here (`police on`).
+pub fn police_on() -> bool {
+    combat().police_on
+}
+
+/// `police on|off`: whether the game's own police answer crimes here (on) or
+/// the wanted level is held at none (off, the default: players' hits are
+/// crimes the server does not judge).
+pub fn set_police(m: &Mod, on: bool) -> String {
+    let was = {
+        let mut c = combat();
+        let was = c.police_on;
+        c.police_on = on;
+        was
+    };
+    if on {
+        // Give the game its own maximum back: the police come again.
+        if let Some(level) = combat().wanted_before.take() {
+            world::set_max_wanted(m, level);
+        }
+        "police on: crimes bring the game's own police (each game's own, not shared)".into()
+    } else {
+        let before = world::max_wanted(m).unwrap_or(5);
+        combat().wanted_before = Some(before);
+        world::set_max_wanted(m, 0);
+        format!("police off (was {}): no wanted level, the game's max back after disconnect", if was { "on" } else { "off" })
+    }
 }
 
 /// A new connection: the world is applied afresh.
@@ -419,13 +452,17 @@ fn apply_world(m: &Mod, view: &View) {
             c.ai_damage_off_at = Some(Instant::now());
             drop(c);
             world::ai_melee_damage(m, Some(0.0));
-            // Players are peds here: hitting one would be a crime. No
-            // wanted level while connected (the game's max is put back after).
-            if combat().wanted_before.is_none() {
-                let before = world::max_wanted(m).unwrap_or(5);
-                combat().wanted_before = Some(before);
+            // Players are peds here: hitting one would be a crime. With
+            // `police off` there is no wanted level while connected (the
+            // game's max is put back after); with `police on` the game's own
+            // police come, as in single player.
+            if !combat().police_on {
+                if combat().wanted_before.is_none() {
+                    let before = world::max_wanted(m).unwrap_or(5);
+                    combat().wanted_before = Some(before);
+                }
+                world::set_max_wanted(m, 0);
             }
-            world::set_max_wanted(m, 0);
             // Set again each time: a respawn gives a new player ped.
             if let Some(player) = game::player_ped(m) {
                 world::puppets_can_hurt(m, player, false);

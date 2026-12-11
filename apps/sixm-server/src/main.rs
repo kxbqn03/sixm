@@ -77,6 +77,9 @@ struct Args {
     bind: String,
     #[arg(long, default_value_t = 64)]
     max_players: usize,
+    /// The password a game must give to join (none: anyone).
+    #[arg(long)]
+    password: Option<String>,
     /// The time of day to start at, HH:MM.
     #[arg(long, default_value = "12:00")]
     time: String,
@@ -145,6 +148,9 @@ enum Command {
         /// The key file (made if missing).
         #[arg(long)]
         key: Option<String>,
+        /// The server's password, when it has one.
+        #[arg(long)]
+        password: Option<String>,
         /// Ping every player this often (seconds; 0: never).
         #[arg(long, default_value_t = 2.0)]
         ping: f32,
@@ -292,7 +298,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let bans_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("bans.json");
-            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control)
+            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control, args.password)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -300,13 +306,13 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
+            server, name, key, password, ping, walk, stand, path, model, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
             let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, wait_rider };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
-            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn, cars))
+            bot(&server, &name, key, password, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn, cars))
         }
     }
 }
@@ -495,6 +501,13 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::P
             Ok(_) => "at least one player".into(),
             Err(_) => "maxplayers <n>".into(),
         },
+        "password" | "pass" => {
+            let new = rest.trim();
+            match server.set_password(if new.is_empty() || new == "none" || new == "off" { None } else { Some(new) }) {
+                Some(_) => "the server now needs a password: everyone in stays, new joins must give it".into(),
+                None => "no password: anyone may join".into(),
+            }
+        }
         "save" => {
             let dir = bans.parent().unwrap_or(std::path::Path::new("."));
             match control::save_state(server, dir) {
@@ -515,7 +528,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::P
             _ => format!("no object `{rest}`"),
         },
         "help" => "world | time HH:MM | weather <name|hex|none> | ambient on|off | players | objects | remove <id> | \
-players | kick <player> [reason] | ban <player|key> [reason] | unban <player|key> | bans | maxplayers <n> | save | \
+players | kick <player> [reason] | ban <player|key> [reason] | unban <player|key> | bans | maxplayers <n> | password <new|none> | save | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -598,6 +611,7 @@ fn serve(
     character_names: Option<std::path::PathBuf>,
     bans: std::path::PathBuf,
     control: Option<String>,
+    password: Option<String>,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
@@ -610,6 +624,10 @@ fn serve(
             Err(e) => return eprintln!("could not start: {e}"),
         };
         server.set_own_peds(own_peds);
+        // A locked server: the password games must give to join.
+        if let Some(password) = password.as_deref() {
+            server.set_password(Some(password));
+        }
         // Bans on disk, read now: the manager (and `ban`) keep the file.
         let bans_now = control::read_bans(&bans);
         server.set_bans(control::ban_keys(&bans_now));
@@ -879,6 +897,7 @@ fn bot(
     server: &str,
     name: &str,
     key: Option<String>,
+    password: Option<String>,
     ping: f32,
     walk: bool,
     stand: bool,
@@ -909,7 +928,7 @@ fn bot(
     let centre: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
     let centre = [centre.first().copied().unwrap_or(0.0), centre.get(1).copied().unwrap_or(0.0), centre.get(2).copied().unwrap_or(0.0)];
     println!("{} bot {name} ({}) connecting to {server}", stamp(), &identity.public_hex()[..8]);
-    let client = match Client::connect(server, name, identity) {
+    let client = match Client::connect_locked(server, name, identity, None, password.as_deref()) {
         Ok(c) => c,
         Err(e) => return eprintln!("{e}"),
     };

@@ -42,9 +42,11 @@ struct Net {
     /// The server's certificate fingerprint when joined from the list: every
     /// connection to it (tries again, rejoins) checks it.
     pin: Option<String>,
+    /// The server's password, when it has one: sent in every hello to it.
+    password: Option<String>,
 }
 
-static NET: Mutex<Net> = Mutex::new(Net { client: None, last_state: None, seq: 0, start: None, record: None, server: None, retry: None, pin: None });
+static NET: Mutex<Net> = Mutex::new(Net { client: None, last_state: None, seq: 0, start: None, record: None, server: None, retry: None, pin: None, password: None });
 
 fn net() -> std::sync::MutexGuard<'static, Net> {
     NET.lock().unwrap_or_else(|e| e.into_inner())
@@ -82,11 +84,30 @@ pub fn connect(m: &Mod, addr: &str) -> Result<String, String> {
     connect_pinned(m, addr, None)
 }
 
+/// As [`connect`], to a locked server: `connect <addr> <password>`.
+pub fn connect_with_password(m: &Mod, addr: &str, password: &str) -> Result<String, String> {
+    connect_full(m, addr, None, Some(password))
+}
+
 /// As [`connect`], to a server whose certificate must have `pin` as its
 /// fingerprint (joined from the list).
 pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, String> {
+    connect_full(m, addr, pin, None)
+}
+
+/// As [`connect_pinned`], with the password a locked server asks for (and the
+/// fingerprint when the list gave one).
+pub fn connect_locked(m: &Mod, addr: &str, pin: Option<&str>, password: Option<&str>) -> Result<String, String> {
+    connect_full(m, addr, pin, password)
+}
+
+fn connect_full(m: &Mod, addr: &str, pin: Option<&str>, password: Option<&str>) -> Result<String, String> {
     disconnect();
-    net().pin = pin.map(str::to_owned);
+    {
+        let mut n = net();
+        n.pin = pin.map(str::to_owned);
+        n.password = password.map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+    }
     let said = open(m, addr)?;
     let mut n = net();
     n.server = Some(addr.to_owned());
@@ -100,11 +121,13 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let key = identity.public_hex();
     let name = name(m);
     let pin = net().pin.clone();
-    let client = Client::connect_pinned(addr, &name, identity, pin.as_deref()).map_err(|e| e.to_string())?;
+    let password = net().password.clone();
+    let client = Client::connect_locked(addr, &name, identity, pin.as_deref(), password.as_deref()).map_err(|e| e.to_string())?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     net().client = Some(client);
     let checked = if pin.is_some() { ", checking its certificate" } else { "" };
-    Ok(format!("connecting to {addr} as {name} ({}){checked}", &key[..8]))
+    let locked = if password.is_some() { ", with its password" } else { "" };
+    Ok(format!("connecting to {addr} as {name} ({}){checked}{locked}", &key[..8]))
 }
 
 /// Where a reload left off: the server we were in, for the next load to
@@ -116,16 +139,14 @@ const REJOIN_WITHIN: Duration = Duration::from_secs(120);
 /// sixm is unloading (a reload): leave for a moment so the server holds our
 /// id, and note the server for the next load.
 pub fn away(m: &Mod) {
-    let (client, server, pin) = {
+    let (client, server, pin, password) = {
         let mut n = net();
-        (n.client.take(), n.server.take(), n.pin.take())
+        (n.client.take(), n.server.take(), n.pin.take(), n.password.take())
     };
     if let Some(addr) = &server {
         let _ = std::fs::create_dir_all(m.data_dir());
-        let note = match &pin {
-            Some(p) => format!("{addr} {p}"),
-            None => addr.clone(),
-        };
+        // Tabs, so an empty password stays a field and one with spaces fits.
+        let note = format!("{addr}\t{}\t{}", pin.as_deref().unwrap_or(""), password.as_deref().unwrap_or(""));
         let _ = std::fs::write(m.data_dir().join(REJOIN_FILE), note);
     }
     if let Some(c) = client {
@@ -140,9 +161,13 @@ pub fn rejoin(m: &Mod) {
     let note = std::fs::read_to_string(&path).ok().map(|a| a.trim().to_owned());
     let _ = std::fs::remove_file(&path);
     if let (true, Some(note)) = (fresh, note.filter(|a| !a.is_empty())) {
-        let mut parts = note.split_whitespace();
-        let addr = parts.next().unwrap_or_default().to_owned();
-        match connect_pinned(m, &addr, parts.next()) {
+        // New notes are tab-separated (address, fingerprint, password); an
+        // older one has just the address and maybe the fingerprint.
+        let fields: Vec<&str> = if note.contains('\t') { note.split('\t').map(str::trim).collect() } else { note.split_whitespace().collect() };
+        let addr = fields.first().copied().unwrap_or_default().to_owned();
+        let pin = fields.get(1).copied().filter(|s| !s.is_empty());
+        let password = fields.get(2).copied().filter(|s| !s.is_empty());
+        match connect_full(m, &addr, pin, password) {
             Ok(said) => m.log(&format!("net: back after a reload: {said}")),
             Err(e) => m.log(&format!("net: no rejoin of {addr}: {e}")),
         }

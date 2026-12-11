@@ -301,6 +301,7 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
                     "max_players": server.max_players(),
                     "objects": objects.len(),
                     "bans": bans.len(),
+                    "locked": server.password().is_some(),
                     "world": world_json(&server.world()),
                 })),
                 id,
@@ -366,6 +367,13 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
             Some(0) => (err("at least one player"), id),
             Some(n) => (ok(json!({ "max_players": server.set_max_players(n as usize) })), id),
         },
+        // Sets the password new joins must give: `{"cmd":"password","password":"x"}`,
+        // an empty one (or `null`) opens the server again.
+        "password" | "pass" => {
+            let new = req.get("password").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty() && *p != "none");
+            let set = server.set_password(new);
+            (ok(json!({ "locked": set.is_some() })), id)
+        }
         "world" => {
             let time = req.get("time").and_then(Value::as_str).map(str::to_owned);
             let weather = match req.get("weather").and_then(Value::as_str) {

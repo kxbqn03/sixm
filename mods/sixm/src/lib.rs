@@ -414,7 +414,13 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
                 }
             }
         }
-        "connect" => net::connect(m, w.next().ok_or("connect <ip[:port]>")?),
+        "connect" => {
+            let addr = w.next().ok_or("connect <ip[:port]> [password]")?;
+            match w.next() {
+                Some(password) => net::connect_with_password(m, addr, password),
+                None => net::connect(m, addr),
+            }
+        }
         "site" => match w.next() {
             Some(url) => browse::set_site(m, url),
             None => Ok(format!("server list: {}", browse::site(m))),
@@ -436,6 +442,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
                 Ok("puppets off (deleted)".into())
             }
             _ => Ok(net::view().map_or("not connected".into(), |v| puppets::report(&v))),
+        },
+        "police" => match w.next() {
+            Some("on") => Ok(combat::set_police(m, true)),
+            Some("off") => Ok(combat::set_police(m, false)),
+            _ => Ok(format!("police on|off (now {})", if combat::police_on() { "on" } else { "off" })),
         },
         "record" => net::record(m, w.next().ok_or("record <name> | record stop")?),
         "share" => {

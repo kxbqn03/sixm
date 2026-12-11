@@ -183,11 +183,17 @@ impl Client {
         Self::connect_with_capabilities(addr, name, identity, fingerprint, Some(true))
     }
 
-    pub(crate) fn connect_with_capabilities(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, outfits: Option<bool>) -> Result<Client, Error> {
-        Self::connect_caps(addr,name,identity,fingerprint,outfits,true)
+    /// As [`Client::connect_pinned`], sending `password` in the hello: what a
+    /// locked server (`server.toml`'s `password`) asks for.
+    pub fn connect_locked(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, password: Option<&str>) -> Result<Client, Error> {
+        Self::connect_caps(addr, name, identity, fingerprint, Some(true), true, password)
     }
 
-    pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
+    pub(crate) fn connect_with_capabilities(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, outfits: Option<bool>) -> Result<Client, Error> {
+        Self::connect_caps(addr,name,identity,fingerprint,outfits,true,None)
+    }
+
+    pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool,password:Option<&str>)->Result<Client,Error>{
         let to = resolve(addr)?;
         let pin = fingerprint.map(|f| f.trim().to_ascii_lowercase()).filter(|f| !f.is_empty());
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -200,8 +206,9 @@ impl Client {
         let (etx, erx) = std::sync::mpsc::channel();
         let view = Arc::new(Mutex::new(View { status: format!("connecting to {to}"), ..View::default() }));
         let (v, name) = (view.clone(), name.to_owned());
+        let password = password.map(str::to_owned);
         runtime.spawn(async move {
-            let why = match run(to, name, identity, pin, outfits, street, rx, etx.clone(), v.clone()).await {
+            let why = match run(to, name, identity, pin, outfits, street, password, rx, etx.clone(), v.clone()).await {
                 Ok(why) => why,
                 Err(e) => e.to_string(),
             };
@@ -386,6 +393,7 @@ async fn run(
     pin: Option<String>,
     outfits: Option<bool>,
     street: bool,
+    password: Option<String>,
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
@@ -398,7 +406,7 @@ async fn run(
         .map_err(|_| Error::Io(format!("no answer from {to} in 8 s")))?
         .map_err(|e| Error::Io(e.to_string()))?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, outfits, street:street.then_some(true) }).await?;
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, outfits, street:street.then_some(true), password }).await?;
     let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Challenge { nonce }) => nonce,
         Some(ServerMsg::Refused { reason }) => {

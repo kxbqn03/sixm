@@ -937,7 +937,7 @@ mod tests {
     fn enrolled_street_vehicle_is_singleton_and_legacy_observers_never_get_a_second_car() {
         let (_rt, server, addr)=serve();
         let join=|name|Client::connect(&addr,name,Identity::generate().unwrap()).unwrap();
-        let old=|name|Client::connect_caps(&addr,name,Identity::generate().unwrap(),None,Some(true),false).unwrap();
+        let old=|name|Client::connect_caps(&addr,name,Identity::generate().unwrap(),None,Some(true),false,None).unwrap();
         let (driver,observer,legacy)=(join("driver"),join("observer"),old("legacy"));
         let dv=wait_for(&driver,|v|v.players.len()==2); let did=dv.id.unwrap(); let session=dv.street_session.unwrap();
         assert_eq!(legacy.enrollment_session(),None);
@@ -1070,7 +1070,7 @@ mod tests {
     fn inherited_parked_grant_never_redeems_the_new_owners_local_tag() {
         for modern_origin in [true,false] {
             let (_rt,_server,addr)=serve();
-            let a=Client::connect_caps(&addr,"source",Identity::generate().unwrap(),None,Some(true),modern_origin).unwrap();
+            let a=Client::connect_caps(&addr,"source",Identity::generate().unwrap(),None,Some(true),modern_origin,None).unwrap();
             let b=Client::connect(&addr,"successor",Identity::generate().unwrap()).unwrap();
             let av=wait_for(&a,|v|v.players.len()==1);
             let aid=av.id.unwrap(); let bid=wait_for(&b,|v|v.id.is_some()).id.unwrap();

@@ -315,6 +315,10 @@ pub enum ClientMsg {
         outfits: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street: Option<bool>,
+        /// The server's password, if it has one: an older game that cannot
+        /// send it is refused by a locked server (`server.toml`'s `password`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
     },
     /// The server's challenge signed with the key (hex).
     Proof { signature: String },

@@ -64,7 +64,12 @@ pub struct Config {
     resources: Option<String>,
     key: Option<String>,
     /// Where the manager reaches the server (`127.0.0.1:30121`); off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     control: Option<String>,
+    /// The password a game must give to join (`--password`). Not written by
+    /// `init`: a server without one takes anyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
     #[serde(default)]
     list: ListConfig,
 }
@@ -116,6 +121,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("control")
     {
         args.control = Some(v);
+    }
+    if let Some(v) = c.password
+        && !flag("password")
+    {
+        args.password = Some(v);
     }
     if let Some(w) = c.weather
         && !flag("weather")
