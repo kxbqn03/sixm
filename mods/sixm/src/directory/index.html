@@ -1,72 +1,72 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • Server browser</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><link rel="stylesheet" href="rebinds.css"><script defer src="directory.js"></script><script defer src="rebinds.js"></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • 联机房间</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><link rel="stylesheet" href="rebinds.css"><script defer src="directory.js"></script><script defer src="rebinds.js"></script></head>
 <body><div id="app" class="shell" hidden>
-  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Free Roam</span></span><button id="settingsOpen" class="quiet" type="button">Settings</button><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
-  <section class="intro" id="directoryIntro" data-menu-screen="directory"><div><p class="eyebrow">SixM / Online</p><h1>Server browser<span>.</span></h1><p class="tagline">Pick a server and make the city yours.</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
+  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>多人联机</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">自由漫游</span></span><button id="settingsOpen" class="quiet" type="button">设置</button><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">指南</button><button id="native" class="quiet" type="button">经典视图</button><button id="close" class="close" type="button" aria-label="关闭房间浏览器">×</button></div></header>
+  <section class="intro" id="directoryIntro" data-menu-screen="directory"><div><p class="eyebrow">SixM / 在线</p><h1>联机房间<span>。</span></h1><p class="tagline">挑一个房间，把这座城变成你的。</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
   <main class="split" id="directory" data-menu-screen="directory">
-    <section class="catalog" aria-label="Server directory">
-      <div class="tools"><div class="tabs" role="group" aria-label="Game mode"><button type="button" data-filter="all" aria-pressed="true">All servers</button><button type="button" data-filter="free" aria-pressed="false">Free Roam</button><button type="button" data-filter="story" aria-pressed="false">Story</button></div><button class="refresh quiet" id="refresh" type="button">↻ <span>Refresh</span></button></div>
-      <div class="query"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="Search servers or tags" aria-label="Search servers or tags"></label><label class="sort"><span class="sr">Sort servers</span><select id="sort"><option value="recommended">Recommended</option><option value="players">Most players</option><option value="name">Name A–Z</option></select></label></div>
-      <div class="list-label" aria-hidden="true"><span>Server</span><span>Players</span></div>
-      <div id="list" class="list" aria-label="Servers"></div><div id="empty" class="empty" hidden><strong id="emptyTitle"></strong><p id="emptyCopy"></p></div>
+    <section class="catalog" aria-label="房间目录">
+      <div class="tools"><div class="tabs" role="group" aria-label="游戏模式"><button type="button" data-filter="all" aria-pressed="true">全部房间</button><button type="button" data-filter="free" aria-pressed="false">自由漫游</button><button type="button" data-filter="story" aria-pressed="false">故事模式</button></div><button class="refresh quiet" id="refresh" type="button">↻ <span>刷新</span></button></div>
+      <div class="query"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="搜索房间名或标签" aria-label="搜索房间名或标签"></label><label class="sort"><span class="sr">房间排序</span><select id="sort"><option value="recommended">推荐排序</option><option value="players">人数最多</option><option value="name">名称 A–Z</option></select></label></div>
+      <div class="list-label" aria-hidden="true"><span>房间</span><span>人数</span></div>
+      <div id="list" class="list" aria-label="房间列表"></div><div id="empty" class="empty" hidden><strong id="emptyTitle"></strong><p id="emptyCopy"></p></div>
     </section>
-    <aside class="detail" aria-label="Selected server">
-      <div class="postcard"><div class="postcard-title"><span>SixM</span><p>After dark</p></div></div>
-      <div class="detail-body"><div class="detail-top"><span class="chip" id="serverMode">The directory</span><span class="connection" id="serverStatus"></span></div><h2 id="serverName">Select a server</h2><p id="serverDescription">See who’s online, check the mode and choose where to play.</p>
+    <aside class="detail" aria-label="选中的房间">
+      <div class="postcard"><div class="postcard-title"><span>SixM</span><p>入夜之后</p></div></div>
+      <div class="detail-body"><div class="detail-top"><span class="chip" id="serverMode">房间目录</span><span class="connection" id="serverStatus"></span></div><h2 id="serverName">选择一个房间</h2><p id="serverDescription">看看谁在线，确认模式，然后挑个地方开玩。</p>
       <div class="pop"><span id="population"></span><div class="meter"><div id="fill"></div></div></div><div id="tags" class="tags"></div>
-      <div class="actions"><button class="primary" id="join" type="button" disabled>Join server <span aria-hidden="true">↗</span></button><button class="secondary" id="switchMode" type="button" hidden>Set mode for next launch</button><p class="switch-hint" id="switchHint" hidden>The new mode takes effect after you restart the game.</p></div></div>
+      <div class="actions"><button class="primary" id="join" type="button" disabled>加入房间 <span aria-hidden="true">↗</span></button><button class="secondary" id="switchMode" type="button" hidden>设为下次启动的模式</button><p class="switch-hint" id="switchHint" hidden>新模式要重启游戏才生效。</p></div></div>
     </aside>
   </main>
   <section class="welcome" id="welcome" data-menu-screen="welcome" aria-labelledby="welcomeTitle" hidden>
     <div class="welcome-form">
-      <p class="welcome-kicker">SixM &middot; First time here</p>
-      <h2 id="welcomeTitle">Welcome to SixM</h2>
-      <p id="welcomeCopy">Pick the name other players will see. SixM remembers it on this installation.</p>
-      <ol class="setup-steps" aria-label="First-join steps"><li aria-current="step">Choose a name</li><li>Pick a server</li></ol>
+      <p class="welcome-kicker">SixM &middot; 第一次进来</p>
+      <h2 id="welcomeTitle">欢迎来到 SixM</h2>
+      <p id="welcomeCopy">起一个别的玩家能看到的名字。SixM 会在这台电脑上记住它。</p>
+      <ol class="setup-steps" aria-label="首次进服步骤"><li aria-current="step">起名字</li><li>挑房间</li></ol>
       <form id="nameForm" novalidate>
-        <label for="character">Character name</label>
-        <input id="character" name="character" autocomplete="off" spellcheck="false" maxlength="16" placeholder="e.g. Alex Rivera" aria-describedby="nameHint nameFeedback" required>
-        <small id="nameHint">3&ndash;16 characters. Start and end with a letter or number. Spaces, hyphens and underscores are OK.</small>
+        <label for="character">角色名</label>
+        <input id="character" name="character" autocomplete="off" spellcheck="false" maxlength="16" placeholder="例如 Alex Rivera" aria-describedby="nameHint nameFeedback" required>
+        <small id="nameHint">3&ndash;16 个字符：只能用字母、数字、空格、短横线和下划线，首尾必须是字母或数字。</small>
         <p id="nameFeedback" class="name-feedback" role="status" aria-live="polite" aria-atomic="true"></p>
-        <div class="welcome-actions"><button class="primary" id="saveName" type="button">Save name and browse <span aria-hidden="true">&#8629;</span></button><button class="secondary" id="cancelName" type="button">Not now</button></div>
+        <div class="welcome-actions"><button class="primary" id="saveName" type="button">保存名字并浏览 <span aria-hidden="true">&#8629;</span></button><button class="secondary" id="cancelName" type="button">以后再说</button></div>
       </form>
     </div>
-    <aside class="house" aria-label="Before you join">
-      <h3>Where to play</h3>
-      <div class="mode-guide"><p><strong>Free Roam</strong><span>Explore the city with other players.</span></p><p><strong>Story Mode</strong><span>Use your Story Mode session to play online.</span></p></div>
-      <h3>House rules</h3>
-      <ul><li>Respect other players. No harassment or griefing.</li><li>No cheats or exploits. Follow your server's rules.</li></ul>
-      <h3>Chat quick guide</h3>
-      <dl><dt><kbd>T</kbd></dt><dd>Open chat</dd><dt><code>/help</code></dt><dd>List available commands</dd><dt><code>/me</code></dt><dd>Describe an action</dd><dt><code>/l</code></dt><dd>Talk nearby</dd><dt><code>/w</code></dt><dd>Whisper to a player</dd><dt><code>/r</code></dt><dd>Reply to a whisper</dd></dl>
+    <aside class="house" aria-label="进服之前">
+      <h3>去哪玩</h3>
+      <div class="mode-guide"><p><strong>自由漫游</strong><span>和其他玩家一起逛城市。</span></p><p><strong>故事模式</strong><span>用你的故事模式存档一起联机。</span></p></div>
+      <h3>房间守则</h3>
+      <ul><li>尊重其他玩家，不骚扰、不恶意捣乱。</li><li>不用作弊和漏洞，并遵守所进房间的规矩。</li></ul>
+      <h3>聊天速查</h3>
+      <dl><dt><kbd>T</kbd></dt><dd>打开聊天</dd><dt><code>/help</code></dt><dd>查看可用命令</dd><dt><code>/me</code></dt><dd>描述一个动作</dd><dt><code>/l</code></dt><dd>附近的人能听到</dd><dt><code>/w</code></dt><dd>私聊某个玩家</dd><dt><code>/r</code></dt><dd>回复私聊</dd></dl>
     </aside>
   </section>
   <main id="guide" class="menu-guide" data-menu-screen="guide" aria-labelledby="guideTitle" hidden>
-    <header><div><h1 id="guideTitle">Player guide</h1><p>From first spawn to your next session.</p></div>
-      <button class="quiet" id="guideBack" data-menu-focus type="button">Go back <kbd>Esc</kbd></button></header>
+    <header><div><h1 id="guideTitle">玩家指南</h1><p>从第一次进服，到下一次开局。</p></div>
+      <button class="quiet" id="guideBack" data-menu-focus type="button">返回 <kbd>Esc</kbd></button></header>
     <div class="guide-grid">
-      <section><h2>Getting online</h2><p>Choose a character name, then pick a server. Free Roam is for exploring together. Story Mode uses your story session. Choose the server that matches your current mode.</p>
-      <h2>House rules</h2><p>Respect other players. No harassment, griefing, cheats or exploits. Check the rules on the server you join.</p></section>
-      <section><h2>Chat quick guide</h2><dl><dt><kbd>T</kbd></dt><dd>Open chat</dd><dt><code>/help</code></dt><dd>List available commands</dd><dt><code>/me</code></dt><dd>Describe an action</dd><dt><code>/l</code></dt><dd>Talk nearby</dd><dt><code>/w</code></dt><dd>Whisper to a player</dd><dt><code>/r</code></dt><dd>Reply to a whisper</dd></dl></section>
+      <section><h2>怎么联机</h2><p>先起角色名，再挑房间。自由漫游是一起逛城市，故事模式沿用你的剧情存档；请选和自己当前模式一致的房间。</p>
+      <h2>房间守则</h2><p>尊重其他玩家，不骚扰、不恶意捣乱、不作弊、不用漏洞；进服后也要遵守该房间自己的规矩。</p></section>
+      <section><h2>聊天速查</h2><dl><dt><kbd>T</kbd></dt><dd>打开聊天</dd><dt><code>/help</code></dt><dd>查看可用命令</dd><dt><code>/me</code></dt><dd>描述一个动作</dd><dt><code>/l</code></dt><dd>附近的人能听到</dd><dt><code>/w</code></dt><dd>私聊某个玩家</dd><dt><code>/r</code></dt><dd>回复私聊</dd></dl></section>
     </div>
   </main>
   <section id="rebinds" class="binds" data-menu-screen="rebinds" aria-labelledby="bindTitle" hidden>
-    <header class="bindHero"><div><span class="bindBrand">SixM</span><h1 id="bindTitle">Settings</h1><p>Set how you sound and how you play. Changes stay on this PC.</p></div><div class="bindMotif" aria-hidden="true"></div></header>
-    <div class="settingsNav" role="group" aria-label="Settings section"><button id="voiceTab" type="button" aria-pressed="true" aria-controls="voicePanel">Voice</button><button id="controlsTab" type="button" aria-pressed="false" aria-controls="controlsPanel">Controls</button><button id="settingsClose" class="quiet" type="button">Close <kbd>Esc</kbd></button></div>
-    <section id="voicePanel" class="settingsVoice" aria-label="Voice settings">
-      <p class="voiceLead">Hold <kbd>N</kbd> to talk to players within 30 m. Your microphone stays off until you press it.</p>
-      <div class="voiceSetting"><div><label for="voiceEnabled">Proximity voice</label><small>Turn nearby voice chat on or off.</small></div><select id="voiceEnabled"><option value="on">On</option><option value="off">Off</option></select></div>
-      <div class="voiceSetting"><div><label for="voiceNoise">Noise suppression</label><small>Reduce fan noise and keyboard sounds before sending your voice.</small></div><select id="voiceNoise"><option value="on">On</option><option value="off">Off</option></select></div>
-      <div class="voiceSetting"><div><label for="voiceMic">Microphone boost</label><small>How loud you sound to others.</small></div><select id="voiceMic"></select></div>
-      <div class="voiceSetting"><div><label for="voiceOutput">Voice playback</label><small>How loud nearby players sound to you.</small></div><select id="voiceOutput"></select></div>
-      <div class="voiceFoot"><button id="voiceReset" type="button" class="quiet">Reset defaults</button><button id="voiceSave" type="button" class="primary">Save voice settings</button></div>
+    <header class="bindHero"><div><span class="bindBrand">SixM</span><h1 id="bindTitle">设置</h1><p>调语音和操作，改完只保存在这台电脑上。</p></div><div class="bindMotif" aria-hidden="true"></div></header>
+    <div class="settingsNav" role="group" aria-label="设置分类"><button id="voiceTab" type="button" aria-pressed="true" aria-controls="voicePanel">语音</button><button id="controlsTab" type="button" aria-pressed="false" aria-controls="controlsPanel">操作</button><button id="settingsClose" class="quiet" type="button">关闭 <kbd>Esc</kbd></button></div>
+    <section id="voicePanel" class="settingsVoice" aria-label="语音设置">
+      <p class="voiceLead">按住 <kbd>N</kbd> 和 30 米内的玩家说话；不按的时候麦克风是关的。</p>
+      <div class="voiceSetting"><div><label for="voiceEnabled">附近语音</label><small>开关身边的人声聊天。</small></div><select id="voiceEnabled"><option value="on">开</option><option value="off">关</option></select></div>
+      <div class="voiceSetting"><div><label for="voiceNoise">降噪</label><small>送出去之前先压掉风扇声和键盘声。</small></div><select id="voiceNoise"><option value="on">开</option><option value="off">关</option></select></div>
+      <div class="voiceSetting"><div><label for="voiceMic">麦克风增益</label><small>别人听到你有多大声。</small></div><select id="voiceMic"></select></div>
+      <div class="voiceSetting"><div><label for="voiceOutput">语音音量</label><small>你听到身边玩家有多大声。</small></div><select id="voiceOutput"></select></div>
+      <div class="voiceFoot"><button id="voiceReset" type="button" class="quiet">恢复默认</button><button id="voiceSave" type="button" class="primary">保存语音设置</button></div>
     </section>
-    <section id="controlsPanel" class="settingsControls" aria-label="Control settings" hidden>
-    <div class="bindHead" aria-hidden="true"><span>Action</span><span>Keyboard</span><span>Controller</span></div>
+    <section id="controlsPanel" class="settingsControls" aria-label="操作设置" hidden>
+    <div class="bindHead" aria-hidden="true"><span>动作</span><span>键盘</span><span>手柄</span></div>
     <div id="bindRows" class="bindRows"></div>
-    <footer class="bindFoot"><button type="button" class="quiet" id="bindReset">Reset defaults</button><span><button type="button" class="quiet" id="bindCancel">Close</button><button type="button" class="primary" id="bindSave">Save changes</button></span></footer>
+    <footer class="bindFoot"><button type="button" class="quiet" id="bindReset">恢复默认</button><span><button type="button" class="quiet" id="bindCancel">关闭</button><button type="button" class="primary" id="bindSave">保存修改</button></span></footer>
     </section>
-    <div id="bindStatus" class="bindStatus" role="status">Voice and controls are saved separately.</div>
-    <p class="bindRecovery">Esc closes Settings. Ctrl + Shift + F8 releases a stuck overlay.</p>
+    <div id="bindStatus" class="bindStatus" role="status">语音和操作是分开保存的。</div>
+    <p class="bindRecovery">Esc 关闭设置；Ctrl + Shift + F8 可释放卡住的浮层。</p>
   </section>
-  <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>D-pad</kbd> Move</span><span><kbd>A</kbd> Select</span><span><kbd>B</kbd> Back</span><span><kbd>X</kbd> Settings</span><span><kbd>Y</kbd> Guide</span></div></footer>
+  <footer class="bar"><div id="status" role="status" aria-live="polite">正在查找房间…</div><div class="keyboard"><span><kbd>方向键</kbd> 移动</span><span><kbd>A</kbd> 选择</span><span><kbd>B</kbd> 返回</span><span><kbd>X</kbd> 设置</span><span><kbd>Y</kbd> 指南</span><span id="keyHint"></span></div></footer>
 </div></body></html>

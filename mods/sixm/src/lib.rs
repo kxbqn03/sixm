@@ -151,10 +151,14 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | rules | players | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
-walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
-model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-update [now] (this build; load a newer one) | story [on|off] (keep your story going; from the next start) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
+const HELP: &str = "sixm 指令（都可直接粘进控制台，不用写 mod sixm）：\n\
+menu 开关联机房间面板（默认 F7，可在设置里改）| connect <IP[:端口]> 直连 | servers 刷新房间列表 | join <序号> 加入 | site [地址] 换列表源 | disconnect 断开 | name [昵称] 改名 | rules 房间守则 | \
+players 看服务器延迟和每个人的延迟 | ping <#id>|all 立刻测一次延迟 | tp <玩家名或 #id> 传送到对方（聊天里也能 /tp）| ride 上旁边那辆车（H 键）| bind [menu|console|ride <键>] 改键 | \
+settings 打开设置 | voice [on|off|status|diag|mute <id>|unmute <id>] 语音（按住 N 附近说话）| console [open|close] 开关控制台（默认 F8）| execute <聊天指令> | \
+nui [status|release] NUI 状态 | resources 资源包 | \
+spawn [模型] [前方米] | walker [前方米] | car [模型] [前方米] | walk <id> <x> <y> <z> [速度] | walk <id> here|ahead <米> [速度] | stop <id> | health <id> [血] | del <id>|all | list | \
+model | obey <id> | puppets [on|off] | record <名字>|stop | find [半径] | cars [半径] | objects | npcs | drop <id> | fights | spawnpoint [clear] | \
+update [now] 换新版本 | story [on|off] 下次启动进入故事模式 | share [模型] [前方米]";
 
 const MODEL_WAIT: Duration = Duration::from_secs(15);
 /// How long a made spawn is looked for.

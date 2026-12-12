@@ -12,3 +12,5 @@ node_modules/
 # Local server character-name registry (identity mapping)
 *.character-names.json
 *.character-names.tmp-*
+
+tools/manager/*.exe

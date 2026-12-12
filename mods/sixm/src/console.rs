@@ -341,33 +341,73 @@ pub fn report() -> String {
     )
 }
 
+/// Columns a character takes in the game's monospace menu font: CJK and
+/// full-width forms are two cells wide, everything else one.
+fn ch_width(c: char) -> usize {
+    match c as u32 {
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE10..=0xFE19
+        | 0xFE30..=0xFE6F
+        | 0xFF01..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x2FFFD
+        | 0x30000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
 /// The pieces of a line laid out in rows of `width` characters (breaking
 /// at spaces where it can), each row as spans (column, text, colour).
-/// Rows after the first are indented by two.
+/// Rows after the first are indented by two. CJK characters take two columns,
+/// so Chinese chat and command output stay aligned.
 fn rows(pieces: &[(String, Tone)], width: usize) -> Vec<Vec<(u16, String, Tone)>> {
-    let cells: Vec<(char, Tone)> = pieces
+    let cells: Vec<(char, Tone, usize)> = pieces
         .iter()
-        .flat_map(|(t, tone)| t.chars().map(move |c| (c, *tone)))
+        .flat_map(|(t, tone)| t.chars().map(move |c| (c, *tone, ch_width(c))))
         .collect();
     let mut out = Vec::new();
     let mut at = 0;
     let mut first = true;
     while at < cells.len() || first {
         let indent = if first { 0 } else { 2 };
-        let room = width.saturating_sub(indent).max(1);
-        let mut end = (at + room).min(cells.len());
+        let room = width.saturating_sub(indent).max(2);
+        let mut end = at;
+        let mut used = 0usize;
+        let mut last_space = None;
+        while end < cells.len() {
+            let cw = cells[end].2;
+            if used + cw > room {
+                break;
+            }
+            if cells[end].0 == ' ' && used > room / 3 {
+                last_space = Some(end + 1);
+            }
+            used += cw;
+            end += 1;
+        }
         if end < cells.len()
-            && let Some(space) = cells[at..end].iter().rposition(|(c, _)| *c == ' ')
-            && space > room / 3
+            && let Some(sp) = last_space
+            && sp > at
         {
-            end = at + space + 1;
+            end = sp;
+        }
+        if end == at && at < cells.len() {
+            end = at + 1;
         }
         let mut spans: Vec<(u16, String, Tone)> = Vec::new();
-        for (i, (c, tone)) in cells[at..end].iter().enumerate() {
+        let mut col = indent;
+        for (ch, tone, cw) in &cells[at..end] {
             match spans.last_mut() {
-                Some(last) if last.2 == *tone => last.1.push(*c),
-                _ => spans.push(((indent + i) as u16, c.to_string(), *tone)),
+                Some(last) if last.2 == *tone => last.1.push(*ch),
+                _ => spans.push((col as u16, ch.to_string(), *tone)),
             }
+            col += *cw;
         }
         out.push(spans);
         at = end;

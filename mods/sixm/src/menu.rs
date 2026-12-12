@@ -25,14 +25,14 @@ const SETUP_TAG: &str = "first-join-v1";
 const NAME_HINT: &str = "3-16: letters, digits, spaces, _ or -.";
 const NAME_INVALID: &str = "Start/end with a letter or digit; no double spaces.";
 const RULES: [&str; 3] = [
-    "Treat other players with respect.",
-    "No harassment or deliberate disruption.",
-    "No cheats or exploits.",
+    "尊重其他玩家，不骚扰、不恶意捣乱。",
+    "不作弊、不利用漏洞。",
+    "遵守你所进房间自己贴出的规矩。",
 ];
 
 pub fn basic_rules() -> String {
     format!(
-        "SixM basic rules; also follow your server's rules.\n{}",
+        "SixM 基本守则；也请遵守你所在服务器的规矩。\n{}",
         RULES.join("\n")
     )
 }
@@ -62,9 +62,9 @@ fn valid_name(name: &str) -> bool {
 
 fn name_refusal(reason: &str) -> Option<&'static str> {
     if reason.starts_with("Character name taken:") {
-        Some("Name already taken. Try a different name.")
+        Some("这个名字已经有人用了，换一个试试。")
     } else if reason.starts_with("Character name required:") {
-        Some("Choose a valid, non-default character name.")
+        Some("请起一个有效、不是默认值的角色名。")
     } else {
         None
     }
@@ -395,7 +395,7 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
     json!({"type":"sixm-directory", "mode":if story::active(m) {"story"} else {"free"},
          "servers":found, "reading":reading, "error":error, "note":note,
          "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
-         "closeKey":keys::name(m, keys::Action::Menu)})
+         "closeKey":keys::name(m, keys::Action::Menu), "consoleKey":keys::name(m, keys::Action::Console)})
 }
 fn submit_name(m: &Mod, input: &str) {
     let input = input.trim();
@@ -403,10 +403,10 @@ fn submit_name(m: &Mod, input: &str) {
         return;
     };
     let note = if !valid_name(input) {
-        Some("Enter a valid name (not Player or Unnamed).")
+        Some("名字不合法（不能是 Player 或 Unnamed）。")
     } else if let Err(e) = net::set_name(m, input) {
         m.log(&format!("menu: could not save character name: {e}"));
-        Some("Could not save that name on this PC.")
+        Some("这个名字在这台电脑上没保存成功。")
     } else {
         if let Some(server) = server {
             begin_join(m, &server);
@@ -414,7 +414,7 @@ fn submit_name(m: &Mod, input: &str) {
             with(|s| {
                 s.setup = None;
                 s.note = Some((
-                    "Name saved. Pick Free Roam or Story Mode.".into(),
+                    "名字已保存，去挑自由漫游或故事模式的房间吧。".into(),
                     Tone::Good,
                 ));
             });
@@ -460,7 +460,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
                 "close"|"back"=>Ok(json!({"ok":true})),
-                _=>Err("Not available in SixM controls.".into()),
+                _=>Err("SixM 设置里没有这项。".into()),
             };
             crate::nui::reply(crate::directory::OWNER,token,result);
             if matches!(route.as_str(),"close"|"back"){set_open(m,false);}
@@ -493,7 +493,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                     submit_name(m, name);
                     Ok(())
                 } else {
-                    Err("Enter a valid character name.")
+                    Err("角色名不合法：3-16 个字符，首尾必须是字母或数字。")
                 }
             }
             "join" if !wants_text() => {
@@ -502,7 +502,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                     choose(m, s);
                     Ok(())
                 } else {
-                    Err("That server is no longer listed. Try refreshing.")
+                    Err("这个房间已经不在列表里了，刷新一下。")
                 }
             }
             "switch" if !wants_text() => {
@@ -511,10 +511,10 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                     switch(m, s);
                     Ok(())
                 } else {
-                    Err("Select Join first to review the mode switch.")
+                    Err("先点「加入房间」确认要切换模式。")
                 }
             }
-            _ => Err("This action is not available right now."),
+            _ => Err("这个操作现在不可用。"),
         };
         crate::nui::reply(
             crate::directory::OWNER,
@@ -614,20 +614,21 @@ pub fn tick(m: &Mod) {
         if accepted {
             m.notify(
                 &format!(
-                    "sixm: you are in {name}  ({}: servers)",
-                    keys::name(m, keys::Action::Menu)
+                    "sixm：已进入房间 {name}（按 {} 开关列表，按 {} 打开控制台）",
+                    keys::name(m, keys::Action::Menu),
+                    keys::name(m, keys::Action::Console)
                 ),
-                5000,
+                6000,
             );
             return set_open(m, false);
         }
         net::disconnect_and_clear(m);
-        with(|s| s.note = Some((format!("Could not reach {}", cut(name, 30)), Tone::RED)));
+        with(|s| s.note = Some((format!("连不上 {}", cut(name, 30)), Tone::RED)));
         if named_join(&join.server) {
             set_setup(
                 m,
                 Some(&join.server),
-                Some("Could not reach the server. Try again."),
+                Some("连不上这个房间，再试一次。"),
             );
         }
     }
@@ -645,7 +646,7 @@ pub fn tick(m: &Mod) {
             crate::directory::Visible::Waiting => opening_directory(m),
             crate::directory::Visible::Released => set_open(m,false),
             crate::directory::Visible::Failed(_) => {
-                m.notify("SixM settings needs the browser. Use voice or bind in F8 as a fallback.",5000);
+                m.notify("SixM 设置需要浏览器窗口；可以先用 F8 里的语音和按键设置。",5000);
                 set_open(m,false);
             }
         }
@@ -755,7 +756,7 @@ fn choose(m: &Mod, server: &Listed) {
     if l.version != larp_net::proto::VERSION {
         return with(|s| {
             s.note = Some((
-                "That server runs another version of sixm".into(),
+                "这个房间跑的是另一个版本的 SixM".into(),
                 Tone::Warn,
             ))
         });
@@ -765,11 +766,11 @@ fn choose(m: &Mod, server: &Listed) {
     if let Some(wants) = wants
         && wants != story::active(m)
     {
-        let to = if wants { "story mode" } else { "free roam" };
+        let to = if wants { "故事" } else { "自由漫游" };
         return with(|s| {
             s.confirm = Some(server.key.clone());
             s.note = Some((
-                format!("Needs {to}. Press M (pad Y) to switch."),
+                format!("需要{to}模式：按 M（手柄 Y）切换。"),
                 Tone::Warn,
             ));
         });
@@ -798,7 +799,7 @@ fn begin_join(m: &Mod, server: &Listed) {
                 set_setup(
                     m,
                     Some(server),
-                    Some("Could not start the join. Try again."),
+                    Some("没能开始连接，再试一次。"),
                 );
             }
         }
@@ -849,10 +850,10 @@ fn setup_tick(m: &Mod) {
                 .map(|e| (e.server.clone(), e.input.trim().to_owned()))
         }) {
             let note = if !valid_name(&input) {
-                Some("Enter a valid name (not Player or Unnamed).")
+                Some("名字不合法（不能是 Player 或 Unnamed）。")
             } else if let Err(e) = net::set_name(m, &input) {
                 m.log(&format!("menu: could not save character name: {e}"));
-                Some("Could not save that name on this PC.")
+                Some("这个名字在这台电脑上没保存成功。")
             } else {
                 if let Some(server) = server {
                     begin_join(m, &server);
@@ -860,7 +861,7 @@ fn setup_tick(m: &Mod) {
                     with(|s| {
                         s.setup = None;
                         s.note = Some((
-                            "Name saved. Pick Free Roam or Story Mode.".into(),
+                            "名字已保存，去挑自由漫游或故事模式的房间吧。".into(),
                             Tone::Good,
                         ));
                     });
@@ -962,11 +963,11 @@ fn switch(m: &Mod, server: &Listed) {
     let Some(wants) = mode(&server.listing.name).0 else {
         return;
     };
-    let to = if wants { "story mode" } else { "free roam" };
+    let to = if wants { "故事" } else { "自由漫游" };
     let note = match story::command(m, Some(if wants { "on" } else { "off" })) {
         Ok(done) => {
             m.log(&format!("menu: mode set: {done}"));
-            (format!("Set. Restart the game to play {to}."), Tone::Good)
+            (format!("已设置，重启游戏后进入{to}模式。"), Tone::Good)
         }
         Err(e) => (cut(&e, 50), Tone::RED),
     };
@@ -1317,3 +1318,4 @@ mod directory_startup_tests {
         assert!(!late.retry_directory(now + Duration::from_secs(20)));
     }
 }
+

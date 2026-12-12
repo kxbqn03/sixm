@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
 const ui = { building: null, model: null, selected: null, filter: 'all', pending: false, visible: [], setupKey: null, nameError: '' };
-const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Free Roam' : 'Multiplayer';
+const modeName = mode => mode === 'story' ? '故事模式' : mode === 'free' ? '自由漫游' : '多人联机';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
 function validCharacterName(raw) {
@@ -49,18 +49,19 @@ function renderSelection() {
     row.setAttribute('aria-pressed',String(selected));
   }
   const s=active();
-  txt('serverMode',s?modeName(s.mode):'The directory');
-  txt('serverName',s?.name||'Select a server');
-  txt('serverDescription',s?.description|| (s?'Choose Join server to see the next step.':'See who’s online, check the mode and choose where to play.'));
-  txt('serverStatus',s ? (s.compatible?'Compatible':'Different protocol') : '');
-  txt('population',s ? s.players+' / '+s.capacity+' players listed' : '');
+  txt('serverMode',s?modeName(s.mode):'房间目录');
+  txt('serverName',s?.name||'选择一个房间');
+  txt('serverDescription',s?.description|| (s?'点「加入房间」进入下一步。':'看看谁在线，确认模式，然后挑个地方开玩。'));
+  txt('serverStatus',s ? (s.compatible?'协议一致':'协议不一致') : '');
+  txt('population',s ? s.players+' / '+s.capacity+' 人' : '');
   $('fill').style.width=(s&&s.capacity>0?Math.min(100,100*s.players/s.capacity):0)+'%';
   const tags=$('tags');tags.replaceChildren();for(const tag of s?.tags||[]){const t=document.createElement('span');t.textContent=tag;tags.append(t);}
   const switchNeeded = s && s.mode !== 'other' && s.mode!==m.mode;
   const showSwitch=switchNeeded && m.confirm===s.id;
   hide('switchMode', !showSwitch);
   hide('switchHint', !switchNeeded);
-  $('join').firstChild.nodeValue=m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':'Join server ';
+  const modeNow=m.joining?'连接中… ':showSwitch?'需要切换模式 ':switchNeeded?'确认切换模式 ':'加入房间 ';
+  $('join').firstChild.nodeValue=modeNow;
   hide('join', !!showSwitch);
   buttons();
 }
@@ -80,7 +81,7 @@ function render() {
     btn.className='row' + (s.id===ui.selected?' selected':''); btn.setAttribute('aria-pressed',String(s.id===ui.selected));
     const icon=document.createElement('span'); icon.className='type '+s.mode;icon.textContent=s.mode==='story'?'◇':'◈'; icon.setAttribute('aria-hidden','true');
     const meta=document.createElement('span'), title=document.createElement('strong'), mode=document.createElement('small');
-    title.textContent=s.name; mode.textContent=s.compatible?modeName(s.mode):'Different protocol';meta.append(title,mode);
+    title.textContent=s.name; mode.textContent=s.compatible?modeName(s.mode):'协议不一致';meta.append(title,mode);
     const count=document.createElement('span');count.className='occupancy';count.textContent=s.players+' / '+s.capacity;
     btn.append(icon,meta,count);
     btn.onclick=()=> {ui.selected=s.id;renderSelection();};
@@ -93,11 +94,12 @@ function render() {
   list.scrollTop=prev;
   if (focus) Array.from(list.children).find(b=>b.dataset.server===focus)?.focus({preventScroll:true});
   hide('empty', ui.visible.length!==0);
-  txt('emptyTitle',m.reading?'Checking the directory…':m.error&&!m.servers.length?'Directory unavailable':m.servers.length?'No matching servers':'No servers listed');
-  txt('emptyCopy',m.reading?'The server list will appear here.':m.error&&!m.servers.length?'Refresh to try again.':m.servers.length?'Try another mode or clear your search.':'Try refreshing in a moment.');
+  txt('emptyTitle',m.reading?'正在检查房间目录…':m.error&&!m.servers.length?'目录暂时不可用':m.servers.length?'没有匹配的房间':'暂无房间');
+  txt('emptyCopy',m.reading?'房间列表马上就出来。':m.error&&!m.servers.length?'点刷新再试一次。':m.servers.length?'换个模式，或者清掉搜索词。':'过一会儿刷新看看。');
   renderSelection();
   txt('modeNow',modeName(m.mode));
-  txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
+  txt('status',m.note || (m.error?'目录刷新失败，显示上次的列表。':m.reading?'正在刷新房间目录…':ui.visible.length+' / '+(m.total ?? m.servers.length)+' 个房间'));
+  txt('keyHint',(m.closeKey?'按 '+m.closeKey+' 开关':'')+(m.consoleKey?' · 按 '+m.consoleKey+' 控制台':''));
   const welcome=!!m.setup;
   shell.setBase(welcome?'welcome':'directory');
   const readingGuide=shell.current()==='guide';
@@ -105,11 +107,11 @@ function render() {
   $('app').classList.toggle('is-welcome',welcome&&!readingGuide);
   if (welcome) {
     const setup=m.setup,target=setup.target || '',key=target || 'startup';
-    txt('welcomeTitle',target?'Choose a character name':'Welcome to SixM');
-    txt('welcomeCopy',target?'Pick the name other players will see in '+target+'.':'Pick the name other players will see. SixM remembers it on this installation.');
-    $('saveName').firstChild.nodeValue=m.joining?'Joining... ':target?'Save name and join ':'Save name and browse ';
-    txt('cancelName',target?'Back':'Not now');
-    txt('status',m.joining?'Connecting to the server...':'Your name is saved here. Servers check availability when you join.');
+    txt('welcomeTitle',target?'起个角色名':'欢迎来到 SixM');
+    txt('welcomeCopy',target?'起一个在「'+target+'」里别人能看到的名字。':'起一个别的玩家能看到的名字。SixM 会在这台电脑上记住它。');
+    $('saveName').firstChild.nodeValue=m.joining?'正在加入... ':target?'保存名字并加入 ':'保存名字并浏览 ';
+    txt('cancelName',target?'返回':'以后再说');
+    txt('status',m.joining?'正在连接房间...':'名字已保存在本机，进服时会检查是否可用。');
     if(ui.setupKey!==key){
       ui.nameError='';ui.setupKey=key;$('character').value=setup.name || '';
       if(!readingGuide)$('character').focus({preventScroll:true});
@@ -163,7 +165,7 @@ function submitName(){
   const input=$('character');
   if(!ui.model?.setup || ui.model.joining || ui.pending)return;
   if(!validCharacterName(input.value)){
-    ui.nameError='Use 3 to 16 characters, no double spaces, and not Player or Unnamed.';
+    ui.nameError='请用 3–16 个字符，不能有两个连续空格，也不能叫 Player 或 Unnamed。';
     nameFeedback();input.focus();return;
   }
   ui.nameError='';nameFeedback();

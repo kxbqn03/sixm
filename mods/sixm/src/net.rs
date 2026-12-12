@@ -705,39 +705,33 @@ pub fn view() -> Option<larp_net::View> {
 
 pub fn players() -> String {
     let n = net();
-    let Some(c) = n.client.as_ref() else { return "not connected (mod sixm connect <ip>)".into() };
+    let Some(c) = n.client.as_ref() else { return "当前未连接房间（先 connect IP:端口 或用菜单加入）".into() };
     let v = c.view();
-    let ms = |d: Option<&Duration>| d.map_or("-".to_owned(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
-    let mut lines = vec![format!("{}; server {}", v.status, ms(v.server_rtt.as_ref()))];
+    let ms = |d: Option<&Duration>| d.map_or("测量中".to_owned(), |d| format!("{:.0} ms", d.as_secs_f64() * 1000.0));
+    let mut lines = vec![format!("服务器延迟 {}", ms(v.server_rtt.as_ref()))];
     if let Some(id) = v.id {
-        lines.push(format!("#{id} (you)"));
+        lines.push(format!("#{id}（本机）"));
     }
     for p in v.players.values() {
-        let state = v.states.get(&p.id).map_or("no state yet".to_owned(), |(s, at)| {
-            format!("at ({:.1}, {:.1}, {:.1}) {:.0} ms ago", s.pos[0], s.pos[1], s.pos[2], at.elapsed().as_secs_f64() * 1000.0)
-        });
-        let more = v.states.get(&p.id).map_or(String::new(), |(s, _)| {
-            format!(" speed {:.1} flags {:#x} weapon {:x} vehicle {:x}", s.speed, s.flags, s.weapon, s.vehicle)
-        });
-        lines.push(format!("#{} {} ({}) ping {} {state}{more}", p.id, p.name, p.short_key(), ms(v.player_rtt.get(&p.id))));
+        lines.push(format!("#{} {} ({}) 延迟 {}", p.id, p.name, p.short_key(), ms(v.player_rtt.get(&p.id))));
     }
-    lines.push(format!("{} players", v.players.len() + usize::from(v.id.is_some())));
+    lines.push(format!("共 {} 名玩家", v.players.len() + usize::from(v.id.is_some())));
     lines.join("\n")
 }
 
 pub fn ping(which: &str) -> Result<String, String> {
     let n = net();
-    let c = n.client.as_ref().ok_or("not connected")?;
+    let c = n.client.as_ref().ok_or("当前未连接房间")?;
     let v = c.view();
     let ids: Vec<u32> = if which == "all" {
         v.players.keys().copied().collect()
     } else {
-        vec![which.trim_start_matches('#').parse().map_err(|_| format!("`{which}` is no player id"))?]
+        vec![which.trim_start_matches('#').parse().map_err(|_| format!("`{which}` 不是有效的玩家 ID"))?]
     };
     for id in &ids {
         c.ping(*id);
     }
-    Ok(format!("pinged {ids:?}; `mod sixm players` shows the round trips"))
+    Ok(format!("已向 {ids:?} 发送探测；稍等一秒用 `players` 查看延迟"))
 }
 
 /// Sends the flight recorder's `lines` as one report (`sixm:flight`): its id,

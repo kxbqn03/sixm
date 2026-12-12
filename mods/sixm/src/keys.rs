@@ -39,56 +39,56 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
         "menu",
-        "Server browser",
-        vk::F7,
+        "房间面板（开关列表）",
+        vk::END,
         pad::RIGHT_SHOULDER | pad::UP,
     ),
-    (Console, "console", "SixM console", vk::F8, 0),
+    (Console, "console", "控制台", vk::F8, 0),
     (
         Ride,
         "ride",
-        "Enter passenger seat",
+        "上副驾驶座",
         b'H' as u32,
         pad::RIGHT_SHOULDER | pad::RIGHT,
     ),
     (
         Spawn,
         "spawn",
-        "Spawn menu",
+        "生成菜单",
         vk::F1 + 2,
         pad::LEFT_SHOULDER | pad::LEFT,
     ),
     (
         Chat,
         "chat",
-        "Open chat",
+        "打开聊天",
         b'T' as u32,
         pad::LEFT_SHOULDER | pad::RIGHT,
     ),
-    (CommandChat, "command_chat", "Open chat with /", 0xBF, 0),
+    (CommandChat, "command_chat", "打开聊天并输入 /", 0xBF, 0),
     (
         Roster,
         "roster",
-        "Player list",
+        "玩家列表",
         0xC0,
         pad::RIGHT_SHOULDER | pad::DOWN,
     ),
-    (Up, "up", "Move up", vk::UP, pad::UP),
-    (Down, "down", "Move down", vk::DOWN, pad::DOWN),
-    (Left, "left", "Move left", vk::LEFT, pad::LEFT),
-    (Right, "right", "Move right", vk::RIGHT, pad::RIGHT),
-    (Accept, "accept", "Select / confirm", vk::ENTER, pad::A),
-    (Back, "back", "Back / close", vk::ESCAPE, pad::B),
+    (Up, "up", "上移", vk::UP, pad::UP),
+    (Down, "down", "下移", vk::DOWN, pad::DOWN),
+    (Left, "left", "左移", vk::LEFT, pad::LEFT),
+    (Right, "right", "右移", vk::RIGHT, pad::RIGHT),
+    (Accept, "accept", "确认 / 选择", vk::ENTER, pad::A),
+    (Back, "back", "返回 / 关闭", vk::ESCAPE, pad::B),
     (
         Secondary,
         "secondary",
-        "Secondary action",
+        "次要操作",
         b'R' as u32,
         pad::X,
     ),
-    (Tertiary, "tertiary", "Third action", b'M' as u32, pad::Y),
-    (PageUp, "page_up", "Previous page", vk::PAGE_UP, 0),
-    (PageDown, "page_down", "Next page", vk::PAGE_DOWN, 0),
+    (Tertiary, "tertiary", "第三操作", b'M' as u32, pad::Y),
+    (PageUp, "page_up", "上一页", vk::PAGE_UP, 0),
+    (PageDown, "page_down", "下一页", vk::PAGE_DOWN, 0),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -226,14 +226,14 @@ fn validate(p: &Profile) -> Result<(), String> {
     for (i, (action, _, label, _, _)) in ACTIONS.iter().enumerate() {
         let b = p[i];
         if !key_ok(b.key) || !pad_ok(b.pad) {
-            return Err(format!("{label}: unsupported key or controller binding."));
+            return Err(format!("{label}：这个键或手柄键不支持。"));
         }
         if matches!(action, Menu | Console)
             && b.key != 0
             && !(vk::F1..=vk::F12).contains(&b.key)
             && ![vk::HOME, vk::END, vk::INSERT, vk::DELETE].contains(&b.key)
         {
-            return Err(format!("{label}: use F1–F12, Home, End, Insert or Delete."));
+            return Err(format!("{label}：只能用 F1–F12、Home、End、Insert、Delete 这类不参与打字的键。"));
         }
         if matches!(
             action,
@@ -244,11 +244,11 @@ fn validate(p: &Profile) -> Result<(), String> {
             || b.key >= 0xBA)
         {
             return Err(format!(
-                "{label}: choose a key that does not type a character."
+                "{label}：换一个不会打出字符的键。"
             ));
         }
         if matches!(action, Menu | Console | Accept | Back) && b.key == 0 && b.pad == 0 {
-            return Err(format!("{label} needs at least one binding."));
+            return Err(format!("{label} 至少要留一个键位。"));
         }
         for (j, (other, _, other_label, _, _)) in ACTIONS[..i].iter().enumerate() {
             if modal(*action) != modal(*other) && !matches!(other, Menu | Console) {
@@ -256,13 +256,13 @@ fn validate(p: &Profile) -> Result<(), String> {
             }
             if b.key != 0 && p[j].key == b.key {
                 return Err(format!(
-                    "{} is assigned to {other_label} and {label}.",
+                    "{} 已经给了「{other_label}」，不能同时给「{label}」。",
                     name_of(b.key)
                 ));
             }
             if b.pad != 0 && p[j].pad == b.pad {
                 return Err(format!(
-                    "{} is assigned to {other_label} and {label}.",
+                    "{} 已经给了「{other_label}」，不能同时给「{label}」。",
                     pad_label(b.pad)
                 ));
             }

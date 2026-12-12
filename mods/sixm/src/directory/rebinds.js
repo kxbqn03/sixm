@@ -6,7 +6,7 @@ const voiceFields=['voiceEnabled','voiceNoise','voiceMic','voiceOutput'];
 function fill(id,min,max,defaultValue){
   const picker=$(id);picker.replaceChildren();
   for(let n=min;n<=max;n+=25){
-    const option=document.createElement('option');option.value=n;option.textContent=n+'%'+(n===defaultValue?' (default)':'');
+    const option=document.createElement('option');option.value=n;option.textContent=n+'%'+(n===defaultValue?'（默认）':'');
     picker.append(option);
   }
 }
@@ -20,7 +20,7 @@ function selectSection(next){
   for(const [key,button,panel] of [['voice','voiceTab','voicePanel'],['controls','controlsTab','controlsPanel']]){
     $(button).setAttribute('aria-pressed',String(next===key));$(panel).hidden=next!==key;
   }
-  text(next==='voice'?'Voice settings are saved on this PC.':'Choose a key or button, then save.');
+  text(next==='voice'?'语音设置会保存在这台电脑上。':'选一个按键或手柄键，然后保存。');
   buttons();
 }
 const snapshot=()=>draft.map(r=>({id:r.id,key:r.key,pad:r.pad}));
@@ -33,11 +33,11 @@ function draw(){
     if(group!==row.group){group=row.group;const heading=document.createElement('h2');heading.textContent=group;body.append(heading);}
     const line=document.createElement('div');line.className='bindRow';
     const label=document.createElement('label');label.textContent=row.label;label.htmlFor='key-'+row.id;line.append(label);
-    for(const [field,list,caption] of [['key',model.keys,'Keyboard'],['pad',model.pads,'Controller']]){
+    for(const [field,list,caption] of [['key',model.keys,'键盘'],['pad',model.pads,'手柄']]){
       const picker=document.createElement('select');picker.id=field+'-'+row.id;
       picker.setAttribute('aria-label',row.label+' ('+caption+')');
       for(const [id,name] of list){const option=document.createElement('option');option.value=id;option.textContent=name;picker.append(option);}
-      picker.value=row[field];picker.onchange=()=>{row[field]=Number(picker.value);text('Unsaved changes');buttons();};
+      picker.value=row[field];picker.onchange=()=>{row[field]=Number(picker.value);text('有未保存的修改');buttons();};
       line.append(picker);
     }
     body.append(line);
@@ -59,22 +59,22 @@ async function request(route,data={}){
 $('bindSave').onclick=async()=>{
   if(!dirty())return;
   const payload=snapshot();
-  if(await request('bindings-save',{rows:payload})){saved=payload;text('Bindings saved on this PC.');buttons();}
+  if(await request('bindings-save',{rows:payload})){saved=payload;text('按键已保存在本机。');buttons();}
 };
 $('bindReset').onclick=()=>{
   for(const r of draft){r.key=r.defaultKey;r.pad=r.defaultPad;}
-  draw();$('bindReset').focus();text('Defaults selected. Save to apply them.');
+  draw();$('bindReset').focus();text('已选中默认值，点保存后生效。');
 };
 function close(){void request('close');}
 $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 $('voiceTab').onclick=()=>selectSection('voice');$('controlsTab').onclick=()=>selectSection('controls');
-for(const id of voiceFields)$(id).onchange=()=>{text('Unsaved voice settings');buttons();};
+for(const id of voiceFields)$(id).onchange=()=>{text('语音设置有改动，尚未保存');buttons();};
 $('voiceSave').onclick=async()=>{
   if(!voiceDirty())return;
   const payload=voiceSnapshot();
-  if(await request('voice-save',payload)){voiceSaved=payload;text('Voice settings saved.');buttons();}
+  if(await request('voice-save',payload)){voiceSaved=payload;text('语音设置已保存。');buttons();}
 };
-$('voiceReset').onclick=()=>{loadVoice(model.voice.defaults);text('Defaults selected. Save to apply them.');buttons();};
+$('voiceReset').onclick=()=>{loadVoice(model.voice.defaults);text('已选中默认值，点保存后生效。');buttons();};
 window.addEventListener('keydown',e=>{
   if(root.hidden||e.isComposing||e.key!=='Escape')return;
   e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)close();
