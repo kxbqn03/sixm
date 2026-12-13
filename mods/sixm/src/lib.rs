@@ -40,6 +40,7 @@ mod controller;
 mod pad_source;
 mod focus_release;
 mod menu;
+mod who;
 mod net;
 mod npcs;
 mod nui;
@@ -220,6 +221,7 @@ fn main(m: Mod) {
         timed(&ticker, "ride", || ride::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
         timed(&ticker, "menu", || menu::tick(&ticker));
+        timed(&ticker, "who", || who::tick(&ticker));
         console::focus(&ticker);
         timed(&ticker, "update", || update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some())));
         // The server's resources (they take the network's events net's

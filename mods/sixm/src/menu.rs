@@ -590,7 +590,14 @@ pub fn tick(m: &Mod) {
     }
     let chord = keys::pad_pressed(m,keys::Action::Menu);
     if keys::pressed(m,keys::Action::Menu) && !console::is_open() && (!with(|s|s.rebinds)||!crate::directory::ready()) {
-        set_open_for_name(m, !is_open());
+        // 已经在房间里：这个键先给「房间里的人」（客户端自己画，不靠服务端资源）；
+        // 没进房才开服务器列表。房间里的列表还能用控制台 `menu` 打开。
+        if connected && !is_open() {
+            crate::who::toggle();
+        } else {
+            crate::who::close(m);
+            set_open_for_name(m, !is_open());
+        }
     }
     if !is_open() {
         if crate::directory::idle() && !with(|s| std::mem::replace(&mut s.prewarmed, true)) {
