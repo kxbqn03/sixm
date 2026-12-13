@@ -44,7 +44,7 @@ set_interval(2000, function()
 		stage = "changing"
 		set_timeout(12000, function()
 			stage = "ready"
-			ui.notify("welcome back", 4000)
+			ui.notify("欢迎回到联机世界（已恢复上次联机位置与外观）", 4000)
 		end)
 	elseif stage == "ready" then
 		net.emit("save:ped", skin.current() or false)

@@ -910,27 +910,27 @@ mod tests {
         driver.send_object_state(car.id,PlayerState{seq:1,pos:[205.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&observer,|v|v.object_states.contains_key(&car.id)).object_states[&car.id].0.pos[0],205.);
         ride(2,car.id,0.); assert_eq!(seen(2).pos[0],205.);
-        // The next move puts the rider's last interest centre >400m from the owner.
+        // The next move puts the rider's last interest centre >RELEVANT (700m) from the owner.
         // Object packets (unlike players) have no periodic far broadcast.
         let observer_id=observer.view().id.unwrap();
-        observer.send_state(PlayerState{seq:1,pos:[350.,0.,0.],..Default::default()});
-        assert_eq!(wait_for(&driver,|v|v.states.contains_key(&observer_id)).states[&observer_id].0.pos[0],350.);
-        driver.send_object_state(car.id,PlayerState{seq:2,pos:[615.,0.,0.],..Default::default()});
-        assert_eq!(wait_for(&observer,|v|v.object_states[&car.id].0.pos[0]==615.).object_states[&car.id].0.pos[0],615.);
+        observer.send_state(PlayerState{seq:1,pos:[550.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&driver,|v|v.states.contains_key(&observer_id)).states[&observer_id].0.pos[0],550.);
+        driver.send_object_state(car.id,PlayerState{seq:2,pos:[915.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&observer,|v|v.object_states[&car.id].0.pos[0]==915.).object_states[&car.id].0.pos[0],915.);
         // No intervening rider report: the exact seat subscription itself
         // must deliver the frame even when its old centre is out of range.
-        assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==615.)).object_states[&car.id].0.pos[0],615.);
-        ride(3,car.id,0.); assert_eq!(seen(3).pos[0],615.);
-        driver.send_object_state(car.id,PlayerState{seq:3,pos:[616.,0.,0.],..Default::default()});
-        assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==616.)).object_states[&car.id].0.pos[0],616.);
+        assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==915.)).object_states[&car.id].0.pos[0],915.);
+        ride(3,car.id,0.); assert_eq!(seen(3).pos[0],915.);
+        driver.send_object_state(car.id,PlayerState{seq:3,pos:[916.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==916.)).object_states[&car.id].0.pos[0],916.);
         ride(4,car.id+1,11.); let unresolved=seen(4);
         assert_eq!((unresolved.seat_parent,unresolved.pos[0]),(proto::UNRESOLVED_SEAT_PARENT,11.));
         rider.send_state(PlayerState{seq:5,pos:[12.,0.,0.],..Default::default()});
         assert_eq!(seen(5).seat_parent,0);
-        driver.send_object_state(car.id,PlayerState{seq:4,pos:[617.,0.,0.],..Default::default()});
-        assert_eq!(wait_for(&observer,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==617.)).object_states[&car.id].0.pos[0],617.);
+        driver.send_object_state(car.id,PlayerState{seq:4,pos:[917.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&observer,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==917.)).object_states[&car.id].0.pos[0],917.);
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(rider.view().object_states[&car.id].0.pos[0],616.);
+        assert_eq!(rider.view().object_states[&car.id].0.pos[0],916.);
     }
 
     #[test]
@@ -1190,12 +1190,12 @@ mod tests {
         assert_eq!(p[&1], None);
         assert_eq!(p[&2], Some(1));
         assert_eq!(p[&3], None);
-        // 450 m: too far to join, near enough to stay.
-        let fresh = populations(&[(1, [0.0, 0.0, 0.0]), (2, [450.0, 0.0, 0.0])], &none);
+        // 750 m: too far to join (>700), near enough to stay (<800).
+        let fresh = populations(&[(1, [0.0, 0.0, 0.0]), (2, [750.0, 0.0, 0.0])], &none);
         assert_eq!(fresh[&2], None);
-        let kept = populations(&[(1, [0.0, 0.0, 0.0]), (2, [450.0, 0.0, 0.0])], &p);
+        let kept = populations(&[(1, [0.0, 0.0, 0.0]), (2, [750.0, 0.0, 0.0])], &p);
         assert_eq!(kept[&2], Some(1));
-        let left = populations(&[(1, [0.0, 0.0, 0.0]), (2, [600.0, 0.0, 0.0])], &p);
+        let left = populations(&[(1, [0.0, 0.0, 0.0]), (2, [900.0, 0.0, 0.0])], &p);
         assert_eq!(left[&2], None);
         // The leader gone: the next earliest leads.
         let after = populations(&[(2, [50.0, 0.0, 0.0]), (4, [60.0, 0.0, 0.0])], &p);

@@ -302,6 +302,7 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
                     "objects": objects.len(),
                     "bans": bans.len(),
                     "locked": server.password().is_some(),
+                    "police": server.police_on(),
                     "world": world_json(&server.world()),
                 })),
                 id,
@@ -408,6 +409,11 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
             Ok((file, objects, players)) => (ok(json!({ "file": file.display().to_string(), "objects": objects, "players": players })), id),
             Err(e) => (err(format!("not saved: {e}")), id),
         },
+        "police" => {
+            let on = req.get("on").and_then(Value::as_bool).unwrap_or(false);
+            server.set_police(on);
+            (ok(json!({ "police": on, "told": server.players().len() })), id)
+        }
         "say" => {
             let say = text("text");
             if say.is_empty() {

@@ -1456,8 +1456,8 @@ fn ambient_admission_prioritizes_fresh_nearby_replicas_without_abandoning_pendin
         < ambient_replica_rank(false, Some(90.0), false, fresh).unwrap());
     assert_eq!(ambient_replica_rank(false, Some(135.0), false, fresh), None);
     assert_eq!(ambient_replica_rank(false, Some(135.0), true, fresh), Some(135.0));
-    assert_eq!(ambient_replica_rank(false, Some(400.0), true, fresh), Some(400.0));
-    assert_eq!(ambient_replica_rank(false, Some(400.1), true, fresh), None);
+    assert_eq!(ambient_replica_rank(false, Some(larp_net::server::RELEVANT), true, fresh), Some(larp_net::server::RELEVANT));
+    assert_eq!(ambient_replica_rank(false, Some(larp_net::server::RELEVANT + 0.1), true, fresh), None);
     assert_eq!(ambient_replica_rank(false, Some(10.0), true, Duration::from_secs(3)), None);
     assert_eq!(ambient_replica_rank(false, Some(f32::NAN), true, fresh), None);
     assert_eq!(ambient_replica_rank(true, None, false, Duration::from_secs(10)), Some(-1.0));
@@ -1474,8 +1474,8 @@ fn traffic_warm_model(state: &PlayerState, distance: f32, age: Duration) -> Opti
 fn preloads_models_only_for_nearby_fresh_living_drivers() {
     let mut s = PlayerState { vehicle: 9, seat: -1, flags: flags::IN_VEHICLE | flags::DRIVER, ..PlayerState::default() };
     assert_eq!(traffic_warm_model(&s, 150.0, Duration::from_millis(600)), Some(9));
-    assert_eq!(traffic_warm_model(&s, 400.0, Duration::ZERO), Some(9));
-    assert_eq!(traffic_warm_model(&s, 400.1, Duration::ZERO), None);
+    assert_eq!(traffic_warm_model(&s, larp_net::server::RELEVANT, Duration::ZERO), Some(9));
+    assert_eq!(traffic_warm_model(&s, larp_net::server::RELEVANT + 0.1, Duration::ZERO), None);
     assert_eq!(traffic_warm_model(&s, 150.0, Duration::from_millis(701)), None);
     s.seat = 0;
     assert_eq!(traffic_warm_model(&s, 150.0, Duration::ZERO), None);

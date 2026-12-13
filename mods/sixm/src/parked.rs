@@ -14,10 +14,10 @@ use larp_net::{Client, ObjectKind, PARKED_TAG, View};
 use crate::{objects, puppets, world};
 
 /// The most parked cars we share at once.
-const MOST: usize = 80;
+const MOST: usize = 115;
 /// Shared within this (m) of our player.
 const SHARE: f32 = larp_net::server::RELEVANT;
-const NEW_PER_SCAN: usize = 4;
+const NEW_PER_SCAN: usize = 6;
 /// The most of our own cleared in one look.
 const CLEAR_MOST: usize = 10;
 const PENDING_WAIT: Duration = Duration::from_secs(5);

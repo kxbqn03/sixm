@@ -9,7 +9,7 @@
 //! Not sent: throttle and brake (nothing found yet that shows them on a
 //! copy whose speed we set).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use larp_mod_api::{Args, Guid, Mod, natives as n, pad, vk};
@@ -61,6 +61,20 @@ pub fn angle(steer: f32, speed: f32) -> f32 {
 /// Last *successfully dispatched* command per replica. None input can only undo
 /// a SixM-applied hold: it is not a new drive command and must not affect an unknown car.
 static BRAKES: Mutex<Option<HashMap<Guid,bool>>> = Mutex::new(None);
+/// Shared vehicles already released for local driving so we do not spam native writes every tick.
+static DRIVER_RELEASED: Mutex<Option<HashSet<Guid>>> = Mutex::new(None);
+
+fn driver_released() -> std::sync::MutexGuard<'static, Option<HashSet<Guid>>> {
+    DRIVER_RELEASED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn mark_driver_released(released: &mut HashSet<Guid>, car: Guid) -> bool {
+    released.insert(car)
+}
+
+fn clear_driver_released(released: &mut HashSet<Guid>, car: Guid) {
+    released.remove(&car);
+}
 
 fn brake_change(last:Option<bool>, desired:Option<bool>) -> Option<bool> {
     match desired {
@@ -79,9 +93,53 @@ pub fn apply_brake(m:&Mod, car:Guid, requested:Option<bool>) {
     sync_brake(guard.get_or_insert_with(HashMap::new),car,requested,|on|
         m.call(n::SET_VEHICLE_HANDBRAKE,&Args::new().guid(car).bool(on)).is_some());
 }
+/// Allow driver-entry unlock/engine re-activation the next time a local player takes this vehicle.
+pub fn reset_driver_release(car: Guid) {
+    if let Some(set) = driver_released().as_mut() {
+        clear_driver_released(set, car);
+    }
+}
+/// Release replica locks (disabled auto-start, handbrake, door locks, frozen/static latches)
+/// when the local player is driving a shared vehicle.
+pub fn release_for_driver(m: &Mod, car: Guid) {
+    let was_braked = BRAKES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+        .and_then(|b| b.remove(&car))
+        == Some(true);
+    let first_entry = {
+        let mut guard = driver_released();
+        mark_driver_released(guard.get_or_insert_with(HashSet::new), car)
+    };
+    let args = Args::new().guid(car);
+    let frozen = m.call(n::_IS_ENTITY_FROZEN, &args).is_some_and(|r| r.bool());
+    let static_ent = m.call(n::IS_ENTITY_STATIC, &args).is_some_and(|r| r.bool());
+    let halted = m.call(n::_IS_VEHICLE_BROUGHT_TO_HALT, &args).is_some_and(|r| r.bool());
+    let any_latch = frozen || static_ent || halted;
+    if frozen {
+        m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(false));
+    }
+    if static_ent {
+        m.call(n::SET_ENTITY_DYNAMIC, &Args::new().guid(car).bool(true));
+    }
+    if halted {
+        m.call(n::STOP_BRINGING_VEHICLE_TO_HALT, &args);
+    }
+    if any_latch {
+        m.call(n::ACTIVATE_PHYSICS, &args);
+    }
+    if first_entry || was_braked || any_latch {
+        m.call(n::SET_VEHICLE_HANDBRAKE, &Args::new().guid(car).bool(false));
+        m.call(n::SET_VEHICLE_UNDRIVEABLE, &Args::new().guid(car).bool(false));
+        m.call(n::SET_VEHICLE_DOORS_LOCKED, &Args::new().guid(car).int(1));
+        m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(car).bool(true).bool(true).bool(false));
+    }
+}
 /// No engine write on transfer to the local driver or retirement.
 pub fn forget_brake(car:Guid) {
     if let Some(b)=BRAKES.lock().unwrap_or_else(PoisonError::into_inner).as_mut(){b.remove(&car);}
+    reset_driver_release(car);
 }
 
 #[cfg(test)]
@@ -112,5 +170,15 @@ mod tests {
         assert_eq!(unpack(&PlayerState::default()), None);
         let s = PlayerState { aim: [1.0, pack(0.5, false), 3.0], flags: flags::AIMING, ..PlayerState::default() };
         assert_eq!(unpack(&s), None);
+    }
+
+    #[test]
+    fn driver_release_tracks_entry_and_reset_edges() {
+        let car = Guid { low: 9, high: 2 };
+        let mut released = HashSet::new();
+        assert!(mark_driver_released(&mut released, car));
+        assert!(!mark_driver_released(&mut released, car));
+        clear_driver_released(&mut released, car);
+        assert!(mark_driver_released(&mut released, car));
     }
 }

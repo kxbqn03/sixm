@@ -32,8 +32,8 @@ fn parked_spawn_near(distance: Option<f32>) -> bool {
 #[test]
 fn new_parked_replicas_require_a_known_near_position() {
     assert!(parked_spawn_near(Some(160.0)));
-    assert!(parked_spawn_near(Some(400.0)));
-    assert!(!parked_spawn_near(Some(400.1)));
+    assert!(parked_spawn_near(Some(larp_net::server::RELEVANT)));
+    assert!(!parked_spawn_near(Some(larp_net::server::RELEVANT + 0.1)));
     assert!(!parked_spawn_near(Some(f32::NAN)));
     assert!(!parked_spawn_near(None));
 }
@@ -146,7 +146,9 @@ pub fn enroll_driver(m:&Mod,c:&Client,ped:Guid,car:Guid,s:&larp_net::PlayerState
     // No claim against mission/script cars, existing parking grants, or locally generated replicas.
     if crate::parked::pending_car(car) {return true}
     if crate::is_ours(car)||crate::puppets::is_puppet(car)||crate::npcs::is_shared(car) {return false}
-    match m.call(larp_mod_api::natives::IS_ENTITY_A_MISSION_ENTITY,&larp_mod_api::Args::new().guid(car)).map(|r|r.bool()) {Some(true)=>return false,None=>return true,_=>{}}
+    if crate::story::active(m) {
+        match m.call(larp_mod_api::natives::IS_ENTITY_A_MISSION_ENTITY,&larp_mod_api::Args::new().guid(car)).map(|r|r.bool()) {Some(true)=>return false,None=>return true,_=>{}}
+    }
     let Some((request,new))=street_book().request(session,car,s.vehicle) else{return true};
     if c.street_denied(request){return false}
     if new {
@@ -357,6 +359,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
             l.owner = net.owner;
             l.copied = Default::default();
+            if let Some(veh) = l.slot.guid() {
+                crate::drive::reset_driver_release(veh);
+            }
         }
         // Where it is: the owner's latest state, else where the server last had it.
         let state = view.object_states.get(id).map(|(s, _)| *s);
@@ -416,7 +421,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             l.bound = true;
         }
         if net.owner == me {
-            crate::drive::forget_brake(veh);
+            let we_drive = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
+            if we_drive {
+                crate::drive::release_for_driver(m, veh);
+            } else {
+                crate::drive::forget_brake(veh);
+            }
             l.doing = "ours";
             // Capture on initial ownership only for now. Do not overwrite the
             // retained owner appearance with a newly generated local copy.
@@ -435,12 +445,21 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 && let Some(c) = game::coords(m, veh)
             {
                 let vel = world::velocity(m, veh);
+                let mut flags = 0u16;
+                if world::engine_running(m, veh) {
+                    flags |= larp_net::flags::ENGINE;
+                }
+                if we_drive {
+                    flags |= larp_net::flags::IN_VEHICLE | larp_net::flags::DRIVER;
+                }
                 let mut s = PlayerState {
                     time: start.elapsed().as_millis() as u32,
                     pos: [c.x, c.y, c.z],
                     heading: world::heading(m, veh).unwrap_or(heading),
                     speed: world::speed(m, veh),
                     velocity: [vel.x, vel.y, vel.z],
+                    flags,
+                    doors: world::open_doors(m, veh),
                     vehicle: net.model,
                     ..PlayerState::default()
                 };
@@ -451,7 +470,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     }
                 }
                 s.aim = crate::damage::of(m, veh);
-                if player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1)) {
+                if we_drive {
                     s.aim[1] = crate::drive::read(m);
                 }
                 let mut o = objects();
@@ -478,26 +497,29 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // its owner's states.
             let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
             if driving {
-                crate::drive::forget_brake(veh);
+                crate::drive::release_for_driver(m, veh);
                 l.doing = "asked for (we drive it)";
                 if l.asked_take.is_none_or(|t| t.elapsed() >= TAKE_EVERY) {
                     client.take(*id);
                     l.asked_take = Some(Instant::now());
                 }
-            } else if let Some(s) = state {
-                let slow_window = l.parked && l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
-                let settled = slow_window && s.speed < 0.3 && parked_copy_settled(
-                    s.speed, game::coords(m, veh).map(|c| c.distance(at)),
-                    world::velocity_read(m, veh).map(|v| v.x.hypot(v.y).hypot(v.z)));
-                if !settled {
-                    let rtt = view.player_rtt.get(&net.owner).copied();
-                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, *id, h, rtt, l.parked, &mut l.copied)) {
-                        l.doing = doing;
-                        l.steered = Some(Instant::now());
-                    }
-                }
             } else {
-                l.doing = "parked (no state yet)";
+                crate::drive::reset_driver_release(veh);
+                if let Some(s) = state {
+                    let slow_window = l.parked && l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+                    let settled = slow_window && s.speed < 0.3 && parked_copy_settled(
+                        s.speed, game::coords(m, veh).map(|c| c.distance(at)),
+                        world::velocity_read(m, veh).map(|v| v.x.hypot(v.y).hypot(v.z)));
+                    if !settled {
+                        let rtt = view.player_rtt.get(&net.owner).copied();
+                        if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, *id, h, rtt, l.parked, &mut l.copied)) {
+                            l.doing = doing;
+                            l.steered = Some(Instant::now());
+                        }
+                    }
+                } else {
+                    l.doing = "parked (no state yet)";
+                }
             }
         }
         objects().by_id.insert(*id, l);

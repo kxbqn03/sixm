@@ -508,6 +508,17 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::P
                 None => "no password: anyone may join".into(),
             }
         }
+        "police" => match rest.trim() {
+            "on" => {
+                server.set_police(true);
+                "police on: all connected players updated".into()
+            }
+            "off" => {
+                server.set_police(false);
+                "police off: wanted level disabled for all players".into()
+            }
+            _ => format!("police on|off (now {})", if server.police_on() { "on" } else { "off" }),
+        },
         "save" => {
             let dir = bans.parent().unwrap_or(std::path::Path::new("."));
             match control::save_state(server, dir) {
@@ -613,8 +624,23 @@ fn serve(
     control: Option<String>,
     password: Option<String>,
 ) {
-    let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    let threads = std::env::var("SIXM_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| (2..=32).contains(&n))
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(4, 12))
+                .unwrap_or(6)
+        });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
+        .thread_name("sixm-worker")
+        .enable_all()
+        .build()
+        .expect("a Tokio runtime");
     rt.block_on(async move {
+        println!("{} tokio runtime ready ({threads} worker threads)", stamp());
         let bind = match larp_net::client::resolve(&bind) {
             Ok(b) => b,
             Err(e) => return eprintln!("--bind: {e}"),

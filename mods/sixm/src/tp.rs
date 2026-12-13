@@ -23,13 +23,20 @@ const LEAVE: Duration = Duration::from_secs(3);
 const APPROACH: Duration = Duration::from_secs(5);
 const LAND: Duration = Duration::from_millis(2500);
 /// After landing, how long before others' things are made again.
-const SETTLE: Duration = Duration::from_secs(6);
+const SETTLE: Duration = Duration::from_secs(8);
 /// A trip shorter than this (m) goes straight there.
 const NEAR: f32 = 150.0;
+/// Trips farther than this (m) fly through intermediate high-altitude hops
+/// so the streaming/collision engine never swaps distant regions at once.
+const SEGMENT_THRESHOLD: f32 = 900.0;
+const MAX_HOP_DIST: f32 = 750.0;
+const HOP_WAIT: Duration = Duration::from_millis(2200);
+const COLLISION_MAX_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
     Leaving,
+    Hopping,
     Above,
     Landing,
     Settling,
@@ -38,8 +45,11 @@ enum Stage {
 struct Held {
     entity: Guid,
     to: Vector3,
+    hops: Vec<Vector3>,
+    hop_index: usize,
     stage: Stage,
     since: Instant,
+    collision_wait_start: Option<Instant>,
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
@@ -71,6 +81,30 @@ fn high(at: Vector3) -> Vector3 {
     Vector3::new(at.x, at.y, at.z + HIGH)
 }
 
+fn build_waypoints(from: Vector3, to: Vector3) -> Vec<Vector3> {
+    let dist = (to.x - from.x).hypot(to.y - from.y);
+    if !dist.is_finite() || dist <= SEGMENT_THRESHOLD {
+        return Vec::new();
+    }
+    let steps = (dist / MAX_HOP_DIST).ceil() as usize;
+    let sky_z = from.z.max(to.z) + HIGH;
+    (1..steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            Vector3::new(
+                from.x + (to.x - from.x) * t,
+                from.y + (to.y - from.y) * t,
+                sky_z,
+            )
+        })
+        .collect()
+}
+
+fn request_collision(m: &Mod, entity: Guid, at: Vector3) {
+    m.call(n::SET_ENTITY_LOAD_COLLISION_FLAG, &Args::new().guid(entity).bool(true));
+    m.call(n::REQUEST_COLLISION_AT_COORD, &Args::new().vector(at));
+}
+
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     let v = net::view().ok_or("not connected")?;
@@ -96,14 +130,24 @@ fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
         _ => me,
     };
     let from = game::coords(m, entity).ok_or("no position")?;
+    let hops = build_waypoints(from, to);
     let (stage, first) = if from.distance(to) < NEAR { (Stage::Landing, to) } else { (Stage::Leaving, high(from)) };
+    request_collision(m, entity, first);
     world::set_coords(m, entity, first).ok_or("the teleport failed")?;
     freeze(m, entity, true);
     // Puppets go before the ground under them does; they are made again after.
     if stage == Stage::Leaving {
         crate::puppets::purge_streamed(m);
     }
-    *held() = Some(Held { entity, to, stage, since: Instant::now() });
+    *held() = Some(Held {
+        entity,
+        to,
+        hops,
+        hop_index: 0,
+        stage,
+        since: Instant::now(),
+        collision_wait_start: None,
+    });
     m.log(&format!("tp: to {what} at {to}, {:.0} m away", from.distance(to)));
     Ok(())
 }
@@ -146,11 +190,18 @@ pub fn tick(m: &Mod) {
     }
     let mut held = held();
     let Some(h) = held.as_mut() else { return };
-    if matches!(h.stage, Stage::Above | Stage::Landing) {
-        m.call(n::REQUEST_COLLISION_AT_COORD, &Args::new().vector(h.to));
+    match h.stage {
+        Stage::Hopping => {
+            if let Some(&wp) = h.hops.get(h.hop_index) {
+                request_collision(m, h.entity, Vector3::new(wp.x, wp.y, h.to.z));
+            }
+        }
+        Stage::Above | Stage::Landing => request_collision(m, h.entity, h.to),
+        _ => {}
     }
     let wait = match h.stage {
         Stage::Leaving => LEAVE,
+        Stage::Hopping => HOP_WAIT,
         Stage::Above => APPROACH,
         Stage::Landing => LAND,
         Stage::Settling => SETTLE,
@@ -158,22 +209,80 @@ pub fn tick(m: &Mod) {
     if h.since.elapsed() < wait {
         return;
     }
-    h.since = Instant::now();
     match h.stage {
         Stage::Leaving => {
-            world::set_coords(m, h.entity, high(h.to));
-            h.stage = Stage::Above;
+            h.since = Instant::now();
+            if let Some(&wp) = h.hops.first() {
+                request_collision(m, h.entity, wp);
+                world::set_coords(m, h.entity, wp);
+                h.hop_index = 0;
+                h.stage = Stage::Hopping;
+            } else {
+                request_collision(m, h.entity, high(h.to));
+                world::set_coords(m, h.entity, high(h.to));
+                h.stage = Stage::Above;
+            }
+        }
+        Stage::Hopping => {
+            h.since = Instant::now();
+            h.hop_index += 1;
+            if let Some(&wp) = h.hops.get(h.hop_index) {
+                request_collision(m, h.entity, wp);
+                world::set_coords(m, h.entity, wp);
+            } else {
+                request_collision(m, h.entity, high(h.to));
+                world::set_coords(m, h.entity, high(h.to));
+                h.stage = Stage::Above;
+            }
         }
         Stage::Above => {
+            h.since = Instant::now();
+            request_collision(m, h.entity, h.to);
             world::set_coords(m, h.entity, h.to);
+            h.collision_wait_start = None;
             h.stage = Stage::Landing;
         }
         Stage::Landing => {
+            let wait_started = *h.collision_wait_start.get_or_insert_with(Instant::now);
+            let collision_ready = m
+                .call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &Args::new().guid(h.entity))
+                .is_none_or(|r| r.bool());
+            if !collision_ready && wait_started.elapsed() < COLLISION_MAX_WAIT {
+                request_collision(m, h.entity, h.to);
+                return;
+            }
+            h.since = Instant::now();
+            h.collision_wait_start = None;
             world::set_coords(m, h.entity, h.to);
             freeze(m, h.entity, false);
             h.stage = Stage::Settling;
             m.log("tp: there");
         }
         Stage::Settling => *held = None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waypoints_stay_empty_below_threshold_and_cap_hop_span() {
+        let from = Vector3::new(0.0, 0.0, 10.0);
+        assert!(build_waypoints(from, Vector3::new(800.0, 0.0, 20.0)).is_empty());
+
+        let w1500 = build_waypoints(from, Vector3::new(1500.0, 0.0, 50.0));
+        assert_eq!(w1500.len(), 1);
+        assert!((w1500[0].z - (50.0 + HIGH)).abs() < 0.01);
+
+        let dest = Vector3::new(4500.0, 0.0, 30.0);
+        let w4500 = build_waypoints(from, dest);
+        assert_eq!(w4500.len(), 5);
+        let mut prev = from;
+        for wp in w4500.iter().chain(std::iter::once(&dest)) {
+            let d = (wp.x - prev.x).hypot(wp.y - prev.y);
+            assert!(d <= MAX_HOP_DIST + 0.01, "hop distance {d} exceeded limit");
+            prev = *wp;
+        }
     }
 }

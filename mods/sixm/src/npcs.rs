@@ -28,32 +28,32 @@ const SCAN_EVERY: Duration = Duration::from_millis(500);
 const CLEAR_MOST: usize = 16;
 const CLEAR_CARS_MOST: usize = 10;
 /// The earliest player within this (m) of a spot is in charge of it.
-const CHARGE: f32 = 150.0;
+const CHARGE: f32 = 220.0;
 /// Our things are shared while another player is within this (m) of them.
-const SEEN: f32 = 450.0;
+const SEEN: f32 = 700.0;
 /// How often an NPC's state goes out.
 const SEND_EVERY: Duration = Duration::from_millis(100);
 /// People within this (m) of our player are shared.
-const SHARE_RADIUS: f32 = 90.0;
+const SHARE_RADIUS: f32 = 140.0;
 /// A share the server did not answer by then is given up.
 const PENDING_WAIT: Duration = Duration::from_secs(5);
 /// Retry only if the authoritative object list still owns the object after
 /// the transport's five-second duplicate suppression interval.
 const REMOVE_RETRY: Duration = Duration::from_secs(6);
 const OBSERVER_GRACE: Duration = Duration::from_secs(6);
-/// The most NPCs we share at once (the server allows 48).
-const MAX_SHARED: usize = 40;
+/// The most NPCs we share at once (the server allows 128).
+const MAX_SHARED: usize = 56;
 /// A dead NPC is shared this long, then let go.
 const DEAD_KEEP: Duration = Duration::from_secs(20);
 
 /// While traffic is shared: the most people shared at once and drivers among
-/// them (the server allows 96), and the wider radii cars need.
-const MAX_TRAFFIC: usize = 40;
-const MAX_ALL: usize = 90;
-const TRAFFIC_SHARE_RADIUS: f32 = 200.0;
+/// them (the server allows 128), and the wider radii cars need.
+const MAX_TRAFFIC: usize = 60;
+const MAX_ALL: usize = 120;
+const TRAFFIC_SHARE_RADIUS: f32 = 320.0;
 const MOVING_SHARE_RADIUS: f32 = larp_net::server::RELEVANT;
-const MAX_NEW_FOOT_PER_SCAN: usize = 6;
-const MAX_NEW_MOVING_PER_SCAN: usize = 4;
+const MAX_NEW_FOOT_PER_SCAN: usize = 8;
+const MAX_NEW_MOVING_PER_SCAN: usize = 6;
 
 /// Suppression is not proof of replacement. Keep a native car until a
 /// same-model shared replica is actually present, even on a follower.
@@ -321,12 +321,12 @@ pub fn authority(players: &[(u32, [f32; 3])], at: [f32; 3]) -> Option<u32> {
 /// twice: the shared one stays.
 const SAME_SPOT: f32 = 3.5;
 
-const COVERAGE_RADIUS: f32 = 55.0;
+const COVERAGE_RADIUS: f32 = 100.0;
 const COVERAGE_MAX_AGE: Duration = Duration::from_secs(1);
 const REPLICA_MAX_AGE: Duration = Duration::from_secs(2);
 const COVERAGE_HOLD: Duration = Duration::from_secs(2);
-const LEADER_MAX_DISTANCE: f32 = 85.0;
-const VEHICLE_SOURCE_LEAVE_DISTANCE: f32 = 105.0;
+const LEADER_MAX_DISTANCE: f32 = 180.0;
+const VEHICLE_SOURCE_LEAVE_DISTANCE: f32 = 220.0;
 const VEHICLE_SOURCE_GRACE: Duration = Duration::from_secs(4);
 
 // A server-assigned source is independent of what replicas have finished
@@ -870,14 +870,17 @@ mod tests {
     #[test]
     fn assigned_vehicle_source_survives_jitter_but_not_unassignment_or_stale_pose() {
         let fresh = Duration::from_millis(50);
-        assert_eq!(vehicle_source(None, Some(1), Some((80., fresh))), Some(1));
-        assert_eq!(vehicle_source(None, Some(1), Some((95., fresh))), None);
-        assert_eq!(vehicle_source(Some(1), Some(1), Some((95., Duration::from_secs(3)))), Some(1));
-        assert_eq!(vehicle_source(Some(1), Some(1), Some((106., fresh))), None);
-        assert_eq!(vehicle_source(Some(1), Some(1), Some((80., Duration::from_secs(5)))), None);
-        assert_eq!(vehicle_source(Some(1), Some(2), Some((95., fresh))), None);
-        assert_eq!(vehicle_source(Some(1), Some(2), Some((80., fresh))), Some(2));
-        assert_eq!(vehicle_source(Some(1), None, Some((80., fresh))), None);
+        let near = LEADER_MAX_DISTANCE - 20.0;
+        let hysteresis = LEADER_MAX_DISTANCE + 15.0;
+        let beyond = VEHICLE_SOURCE_LEAVE_DISTANCE + 10.0;
+        assert_eq!(vehicle_source(None, Some(1), Some((near, fresh))), Some(1));
+        assert_eq!(vehicle_source(None, Some(1), Some((hysteresis, fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((hysteresis, Duration::from_secs(3)))), Some(1));
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((beyond, fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((near, Duration::from_secs(5)))), None);
+        assert_eq!(vehicle_source(Some(1), Some(2), Some((hysteresis, fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(2), Some((near, fresh))), Some(2));
+        assert_eq!(vehicle_source(Some(1), None, Some((near, fresh))), None);
         assert_eq!(vehicle_source(Some(1), Some(1), Some((f32::NAN, fresh))), None);
     }
 
@@ -886,9 +889,9 @@ mod tests {
         let here = Vector3::new(0., 0., 0.);
         let leader = Vector3::new(10., 0., 0.);
         assert!(in_authoritative_vehicle_scope(here, leader, Vector3::new(12., 0., 0.)));
-        assert!(!in_authoritative_vehicle_scope(here, leader, Vector3::new(56., 0., 0.)));
+        assert!(!in_authoritative_vehicle_scope(here, leader, Vector3::new(COVERAGE_RADIUS + 5., 0., 0.)));
         assert!(!in_authoritative_vehicle_scope(here, leader, Vector3::new(12., 0., 6.)));
-        assert!(!in_authoritative_vehicle_scope(here, Vector3::new(85., 0., 0.), Vector3::new(-20., 0., 0.)));
+        assert!(!in_authoritative_vehicle_scope(here, Vector3::new(LEADER_MAX_DISTANCE + 5., 0., 0.), Vector3::new(-20., 0., 0.)));
     }
 
     #[test]
@@ -897,7 +900,7 @@ mod tests {
         let at = Vector3::new(32.0, 0.0, 0.0);
         assert!(replica_at_authoritative_spot(here, at, Vector3::new(36.0, 0.0, 0.0)));
         assert!(!replica_at_authoritative_spot(here, at, Vector3::new(47.0, 0.0, 0.0)));
-        let far = Vector3::new(60.0, 0.0, 0.0);
+        let far = Vector3::new(COVERAGE_RADIUS + 5.0, 0.0, 0.0);
         assert!(!replica_at_authoritative_spot(here, far, far));
     }
     #[test]
@@ -915,8 +918,8 @@ mod tests {
         let two = [(1, [0.0, 0.0, 0.0]), (2, [100.0, 0.0, 0.0])];
         // Near both: the earliest.
         assert_eq!(authority(&two, [90.0, 0.0, 0.0]), Some(1));
-        // Beyond the first's reach: the other.
-        assert_eq!(authority(&two, [200.0, 0.0, 0.0]), Some(2));
+        // Beyond the first's reach (CHARGE = 220): the other.
+        assert_eq!(authority(&two, [260.0, 0.0, 0.0]), Some(2));
         // Near nobody: the nearest.
         assert_eq!(authority(&two, [900.0, 0.0, 0.0]), Some(2));
         assert_eq!(authority(&two, [-900.0, 0.0, 0.0]), Some(1));

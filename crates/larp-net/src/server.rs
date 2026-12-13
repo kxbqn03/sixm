@@ -111,11 +111,11 @@ impl Default for ServerOptions {
 }
 
 /// Objects one player may have at once.
-pub const MAX_OBJECTS_EACH: usize = 48;
+pub const MAX_OBJECTS_EACH: usize = 64;
 /// NPCs one player's game may share at once.
-pub const MAX_PEDS_EACH: usize = 96;
+pub const MAX_PEDS_EACH: usize = 128;
 /// Parked cars one player's game may share at once.
-pub const MAX_PARKED_EACH: usize = 96;
+pub const MAX_PARKED_EACH: usize = 128;
 
 /// Part of one game's world (an NPC or a parked car), not a thing to keep.
 fn ambient(o: &NetObject) -> bool {
@@ -136,11 +136,11 @@ pub const PED_HANDOVER: f32 = 300.0;
 pub const HANDOVER_FAR: f32 = 400.0;
 pub const HANDOVER_NEAR: f32 = 160.0;
 /// A player asking for an object gets it within this distance (m) of it.
-pub const TAKE_WITHIN: f32 = 8.0;
+pub const TAKE_WITHIN: f32 = 18.0;
 /// An object that just changed hands stays its new owner's for this long
-/// against other players who are near it: a car is grabbed once, not turned
-/// over twice a second by everyone standing beside it.
-pub const TAKE_HOLD: Duration = Duration::from_secs(12);
+/// against unseated players standing nearby; a seated new driver (`DRIVER`)
+/// takes over immediately once the previous owner leaves the seat.
+pub const TAKE_HOLD: Duration = Duration::from_secs(2);
 /// How near (m) an owner must still be for [`TAKE_HOLD`] to keep their object
 /// from others: one who drove off leaves their car to be taken.
 pub const TAKE_HOLD_FAR: f32 = 30.0;
@@ -312,6 +312,8 @@ struct Hub {
     /// The password a game must send in its hello, when the server has one:
     /// `password` changes it while running (a server without a password is open).
     password: Option<String>,
+    /// Whether in-game police/wanted levels are enabled across connected clients.
+    police_on: bool,
     /// Each player's id, by key, for as long as the server runs: a player
     /// who comes back (a game reloaded, crashed or lost its network) gets
     /// the same id, so the others' puppets, hits and objects stay theirs.
@@ -692,6 +694,22 @@ impl Server {
         self.handle().password_ok(given)
     }
 
+    /// Whether in-game police/wanted levels are enabled across connected clients.
+    pub fn police_on(&self) -> bool {
+        hub(&self.hub).police_on
+    }
+
+    /// Enables or disables wanted levels for all connected clients and future joiners.
+    pub fn set_police(&self, on: bool) -> bool {
+        {
+            let mut h = hub(&self.hub);
+            h.police_on = on;
+        }
+        self.handle()
+            .emit(Target::All, "sixm:police", vec![serde_json::Value::Bool(on)]);
+        on
+    }
+
     /// Closes player `id`'s connection with `reason`.
     pub fn kick(&self, id: u32, reason: &str) -> bool {
         self.handle().kick(id, reason)
@@ -923,8 +941,17 @@ impl Handle {
 /// Starts serving on the current Tokio runtime; `log` gets a line per event.
 pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
     let (config, fingerprint) = tls::server_config(options.cert.as_deref())?;
-    let endpoint = quinn::Endpoint::server(config, options.bind).map_err(|e| Error::Io(e.to_string()))?;
+    let (udp_sock, buf_mb) = bind_tuned_udp(options.bind).map_err(|e| Error::Io(e.to_string()))?;
+    let runtime = quinn::default_runtime().ok_or_else(|| Error::Io("no async runtime".into()))?;
+    let endpoint = quinn::Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(config),
+        udp_sock,
+        runtime,
+    )
+    .map_err(|e| Error::Io(e.to_string()))?;
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
+    log(format!("net: UDP socket buffer tuned to {buf_mb} MiB (45s QUIC idle grace)"));
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
         object_window: ObjectWindow::default(),
@@ -933,6 +960,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         max_players: options.max_players,
         bans: BTreeSet::new(),
         password: None,
+        police_on: false,
         ids: std::collections::HashMap::new(),
         zones: std::collections::HashMap::new(),
         peers: BTreeMap::new(),
@@ -1317,20 +1345,21 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             if stamp.elapsed() >= Duration::from_secs(2) {return (String::new(),None)}
             // Older peers did not send seat_parent. Still require their own recent
             // raw proximity. New peers must also have an admitted driver seat.
-            if h.objects.get(&object).is_some_and(|o|o.kind==ObjectKind::Vehicle)
+            let seated_driver = claimant.street_session.is_some()
+                && claimant.seat_parent == Some(object)
+                && claimant.driver_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            if h.objects.get(&object).is_some_and(|o| o.kind == ObjectKind::Vehicle)
                 && claimant.street_session.is_some()
-                && !(claimant.seat_parent==Some(object) && claimant.driver_at.is_some_and(|t|t.elapsed()<Duration::from_secs(2)))
-            {return (String::new(),None)}
-            // A car someone just took stays theirs a while: everyone standing
-            // beside it used to take it in turn, twice a second.
-            if let Some((holder, at)) = h.object_hold.get(&object).copied()
-                && holder != id
-                && at.elapsed() < TAKE_HOLD
-                && h.objects.get(&object).is_some_and(|o| o.owner == holder)
-                && h.peers.get(&holder).and_then(|p| p.pos).is_some_and(|q| {
-                    h.objects.get(&object).is_some_and(|o| dist(q, o.pos) <= TAKE_HOLD_FAR)
-                })
+                && !seated_driver
             {
+                return (String::new(), None);
+            }
+            let hold = h.object_hold.get(&object).copied();
+            let obj_owner_pos = h.objects.get(&object).and_then(|o| {
+                let owner_pos = h.peers.get(&o.owner).and_then(|p| p.pos);
+                Some((o.owner, o.pos, owner_pos))
+            });
+            if let Some(holder) = take_blocked_by_hold(hold, id, seated_driver, obj_owner_pos) {
                 return (format!("#{id} may not take object {object}: #{holder} has it"), None);
             }
             let Some(o) = h.objects.get_mut(&object) else { return (format!("#{id} asked for object {object}, gone"), None) };
@@ -1517,9 +1546,20 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), 
     let me = PlayerInfo { id, name, key };
     log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
     write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources,street_session }).await?;
-    {
+    let police_on = {
         let h = hub(&shared);
         h.tell_zone(h.zone_of(id), id, &ServerMsg::Joined { player: me.clone() });
+        h.police_on
+    };
+    if police_on {
+        send_to(
+            &shared,
+            id,
+            ServerMsg::Event {
+                name: "sixm:police".to_owned(),
+                args: vec![serde_json::Value::Bool(true)],
+            },
+        );
     }
     let scripts = || hub(&shared).scripts.clone();
     if let Some(s) = scripts() {
@@ -1938,5 +1978,79 @@ mod object_window_tests {
         bump(&mut pair, ObjectKind::Ped);
         bump(&mut pair, ObjectKind::Vehicle);
         assert_eq!(pair, [u64::MAX, 1]);
+    }
+
+    #[test]
+    fn seated_driver_bypasses_take_hold_after_owner_exits() {
+        let hold = Some((1, Instant::now()));
+        let obj = Some((1, [0.0, 0.0, 0.0], Some([5.0, 0.0, 0.0])));
+        assert_eq!(take_blocked_by_hold(hold, 2, false, obj), Some(1));
+        assert_eq!(take_blocked_by_hold(hold, 2, true, obj), None);
+        let far_obj = Some((1, [0.0, 0.0, 0.0], Some([50.0, 0.0, 0.0])));
+        assert_eq!(take_blocked_by_hold(hold, 2, false, far_obj), None);
+    }
+
+    #[test]
+    fn udp_buffer_mb_clamps_to_safe_range() {
+        assert_eq!(parse_udp_buf_mb(None), 8);
+        assert_eq!(parse_udp_buf_mb(Some("16")), 16);
+        assert_eq!(parse_udp_buf_mb(Some("0")), 1);
+        assert_eq!(parse_udp_buf_mb(Some("128")), 32);
+        assert_eq!(parse_udp_buf_mb(Some("bad")), 8);
+    }
+}
+
+fn parse_udp_buf_mb(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|mb| mb.clamp(1, 32))
+        .unwrap_or(8)
+}
+
+#[cfg(windows)]
+fn tune_udp_socket(sock: &std::net::UdpSocket, bytes: usize) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i32, optlen: i32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    let sz = i32::try_from(bytes).unwrap_or(16 << 20);
+    let raw = sock.as_raw_socket() as usize;
+    unsafe {
+        let _ = setsockopt(raw, SOL_SOCKET, SO_RCVBUF, &raw const sz, std::mem::size_of::<i32>() as i32);
+        let _ = setsockopt(raw, SOL_SOCKET, SO_SNDBUF, &raw const sz, std::mem::size_of::<i32>() as i32);
+    }
+}
+
+#[cfg(not(windows))]
+fn tune_udp_socket(_sock: &std::net::UdpSocket, _bytes: usize) {}
+
+fn bind_tuned_udp(bind: SocketAddr) -> std::io::Result<(std::net::UdpSocket, usize)> {
+    let mb = parse_udp_buf_mb(std::env::var("SIXM_UDP_BUF_MB").ok().as_deref());
+    let sock = std::net::UdpSocket::bind(bind)?;
+    tune_udp_socket(&sock, mb << 20);
+    Ok((sock, mb))
+}
+
+fn take_blocked_by_hold(
+    hold: Option<(u32, Instant)>,
+    claimant_id: u32,
+    seated_driver: bool,
+    obj: Option<(u32, [f32; 3], Option<[f32; 3]>)>,
+) -> Option<u32> {
+    if seated_driver {
+        return None;
+    }
+    let (holder, at) = hold?;
+    if holder == claimant_id || at.elapsed() >= TAKE_HOLD {
+        return None;
+    }
+    let (owner, obj_pos, owner_pos) = obj?;
+    if owner == holder && owner_pos.is_some_and(|q| dist(q, obj_pos) <= TAKE_HOLD_FAR) {
+        Some(holder)
+    } else {
+        None
     }
 }

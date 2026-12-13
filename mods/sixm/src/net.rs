@@ -485,6 +485,13 @@ pub fn tick(m: &Mod) {
                 m.log(&format!("npcs: traffic sharing {}", if on { "on" } else { "off" }));
             }
             if let Event::Script { name, args } = &e
+                && name == "sixm:police"
+            {
+                let on = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
+                let msg = crate::combat::set_police(m, on);
+                m.log(&msg);
+            }
+            if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"
             {
                 // The server asks for a report (a player's /bug): theirs to send, so always.
