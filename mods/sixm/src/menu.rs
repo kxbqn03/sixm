@@ -281,6 +281,105 @@ fn record_recent(m: &Mod, addr: &str, name: &str, has_password: bool) {
     record_recent_at(&recent_path(m), addr, name, has_password, epoch_secs());
 }
 
+fn percent_decode_simple(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_multipath_input(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    low.contains("sixm://p2p/")
+        || low.contains("lcet1-")
+        || (low.contains("sixm://") && (low.contains("et=") || low.contains("lan=")))
+}
+
+fn is_pure_p2p_input(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    low.contains("sixm://p2p/") || low.contains("lcet1-")
+}
+
+/// 尝试通过本机 `SixM-Pro-Client` 桥接端口解析统一多路/P2P 链接，激活智能无感热切代理。
+pub(crate) fn resolve_via_pro_bridge_on(
+    raw: &str,
+    pw_field: &str,
+    bridge_port: u16,
+) -> Result<Option<(String, Option<String>, String)>, String> {
+    if !is_multipath_input(raw) {
+        return Ok(None);
+    }
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{SocketAddr, TcpStream};
+
+    let sa: SocketAddr = format!("127.0.0.1:{bridge_port}")
+        .parse()
+        .map_err(|e| format!("{e}"))?;
+    let Ok(mut stream) = TcpStream::connect_timeout(&sa, Duration::from_millis(260)) else {
+        if is_pure_p2p_input(raw) {
+            return Err("纯 P2P 专属链接需要先打开后台的 SixM-Pro-Client".into());
+        }
+        return Ok(None);
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(12)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    let req = serde_json::json!({
+        "cmd": "resolve",
+        "raw": raw.trim(),
+        "password": pw_field.trim(),
+    });
+    if writeln!(stream, "{req}").is_err() || stream.flush().is_err() {
+        if is_pure_p2p_input(raw) {
+            return Err("向 SixM-Pro-Client 请求 P2P 桥接失败".into());
+        }
+        return Ok(None);
+    }
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream);
+    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+        if is_pure_p2p_input(raw) {
+            return Err("SixM-Pro-Client 未返回 P2P 代理地址".into());
+        }
+        return Ok(None);
+    }
+    let v: serde_json::Value = match serde_json::from_str(line.trim()) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    if v["ok"].as_bool() == Some(true)
+        && let Some(addr) = v["addr"].as_str()
+    {
+        let pw = v["password"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let note = v["note"]
+            .as_str()
+            .unwrap_or("已接入 SixM Pro 智能多路代理")
+            .to_string();
+        return Ok(Some((addr.to_string(), pw, note)));
+    }
+    if let Some(err) = v["error"].as_str() {
+        return Err(err.to_string());
+    }
+    Ok(None)
+}
+
 /// 规范化游戏内直连输入框的房间地址/指令（支持 `ip:port`、`connect ...`、`join ...`、`sixm://join/...`、纯端口）。
 pub(crate) fn normalize_direct_target(
     raw: &str,
@@ -317,8 +416,21 @@ pub(crate) fn normalize_direct_target(
     let mut target = raw_target;
     if target.len() >= 12 && target[..12].eq_ignore_ascii_case("sixm://join/") {
         target = &target[12..];
+    } else if target.len() >= 7 && target[..7].eq_ignore_ascii_case("sixm://") {
+        target = &target[7..];
     }
-    if let Some((before_q, _)) = target.split_once('?') {
+    let mut query_pw: Option<String> = None;
+    if let Some((before_q, query)) = target.split_once('?') {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && (k.eq_ignore_ascii_case("pw") || k.eq_ignore_ascii_case("password"))
+            {
+                let dec = percent_decode_simple(v);
+                if !dec.is_empty() {
+                    query_pw = Some(dec);
+                }
+            }
+        }
         target = before_q;
     }
     target = target.trim_end_matches('/').trim();
@@ -376,8 +488,9 @@ pub(crate) fn normalize_direct_target(
 
     let pw = Some(pw_field.trim())
         .filter(|s| !s.is_empty())
-        .or(inline_pw)
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| inline_pw.map(str::to_owned))
+        .or(query_pw);
     Ok((addr, pw))
 }
 
@@ -1133,8 +1246,21 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
             "direct-connect" if !wants_text() => {
                 let raw = data["addr"].as_str().unwrap_or("");
                 let pw_in = data["password"].as_str().unwrap_or("");
-                match normalize_direct_target(raw, pw_in) {
-                    Ok((addr, pw)) => {
+                let bridged = resolve_via_pro_bridge_on(raw, pw_in, 30128);
+                let resolved = match bridged {
+                    Ok(Some((proxy_addr, pw, note))) => Ok((proxy_addr, pw, note, Some(raw.trim().to_string()))),
+                    Ok(None) => normalize_direct_target(raw, pw_in).map(|(addr, pw)| {
+                        let note = if is_multipath_input(raw) {
+                            format!("未开 SixM Pro 客户端，已降级直连 {addr}...")
+                        } else {
+                            format!("正在直连 {addr}...")
+                        };
+                        (addr, pw, note, None)
+                    }),
+                    Err(e) => Err(e),
+                };
+                match resolved {
+                    Ok((addr, pw, note_msg, raw_record)) => {
                         let has_pw = pw.is_some();
                         let res = match pw.as_deref() {
                             Some(p) => net::connect_with_password(m, &addr, p),
@@ -1142,12 +1268,15 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                         };
                         match res {
                             Ok(_) => {
+                                if let Some(orig) = raw_record.filter(|s| !s.is_empty()) {
+                                    record_recent(m, &orig, "SixM 多路专线", has_pw);
+                                }
                                 with(|st| {
                                     st.joining = None;
                                     st.direct_joining = Some((addr.clone(), has_pw, Instant::now()));
                                     st.refusal = None;
                                     st.confirm = None;
-                                    st.note = Some((format!("正在直连 {addr}..."), Tone::Good));
+                                    st.note = Some((note_msg, Tone::Good));
                                 });
                                 Ok(())
                             }
@@ -2100,6 +2229,20 @@ mod direct_and_recent_tests {
         );
         assert!(normalize_direct_target("   ", "").is_err());
         assert!(normalize_direct_target("host:99999", "").is_err());
+        assert_eq!(
+            normalize_direct_target(
+                "sixm://join/bj.2.frp.one:35917?lan=192.168.10.105%3A9809&et=sixmabc%3Akey%3A9809&pw=vip%2088",
+                ""
+            )
+            .unwrap(),
+            ("bj.2.frp.one:35917".into(), Some("vip 88".into()))
+        );
+        assert!(resolve_via_pro_bridge_on("sixm://p2p/net1:sec1:9809", "", 1).is_err());
+        assert!(
+            resolve_via_pro_bridge_on("sixm://join/bj.2.frp.one:35917?et=net1:sec1:9809", "", 1)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
