@@ -710,6 +710,22 @@ pub fn view() -> Option<larp_net::View> {
     net().client.as_ref().map(Client::view)
 }
 
+pub fn server_addr() -> Option<String> {
+    net().server.clone()
+}
+
+pub fn ping_all() -> bool {
+    let n = net();
+    let Some(c) = n.client.as_ref() else {
+        return false;
+    };
+    let ids: Vec<u32> = c.view().players.keys().copied().collect();
+    for id in ids {
+        c.ping(id);
+    }
+    true
+}
+
 pub fn players() -> String {
     let n = net();
     let Some(c) = n.client.as_ref() else { return "当前未连接房间（先 connect IP:端口 或用菜单加入）".into() };
