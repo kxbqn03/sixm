@@ -13,6 +13,7 @@ const ui = {
   visible: [],
   setupKey: null,
   nameError: '',
+  openedAt: 0,
 };
 const modeName = mode => mode === 'story' ? '故事模式' : mode === 'free' ? '自由漫游' : '多人联机';
 const txt = (id, v) => { const el = $(id); if (el) el.textContent = v || ''; };
@@ -398,8 +399,10 @@ window.addEventListener('message', ({ data }) => {
       ui.room = null;
       return;
     }
+    const wasHidden = $('app').hidden;
     ui.room = data;
     hide('app', false);
+    if (wasHidden) ui.openedAt = performance.now();
     renderRoom();
     return;
   }
@@ -427,16 +430,20 @@ window.addEventListener('message', ({ data }) => {
     if (!ui.building || !Array.isArray(data.servers)) return;
     ui.building.servers.push(...data.servers);
     if (data.done) {
+      const wasHidden = $('app').hidden;
       ui.model = ui.building;
       ui.building = null;
       hide('app', false);
+      if (wasHidden) ui.openedAt = performance.now();
       render();
     }
     return;
   }
   if (data?.type !== 'sixm-directory' || !Array.isArray(data.servers)) return;
+  const wasHidden = $('app').hidden;
   ui.model = data;
   hide('app', false);
+  if (wasHidden) ui.openedAt = performance.now();
   render();
 });
 
@@ -496,6 +503,7 @@ $('roomGod').onclick = () => void action('room-god').then(res => {
   if (res?.msg) txt('roomStatus', res.msg);
 });
 $('roomTpWp').onclick = () => void action('room-tp-waypoint');
+if ($('roomUnfreeze')) $('roomUnfreeze').onclick = () => void action('room-unfreeze');
 $('bmSave').onclick = () => void action('room-bm-save', { name: $('bmName').value }).then(res => {
   if (res?.bookmarks && ui.room) {
     ui.room.bookmarks = res.bookmarks;
@@ -552,6 +560,10 @@ $('character').addEventListener('keydown', e => {
 
 window.addEventListener('keydown', e => {
   if (e.repeat || shell.current() === 'rebinds') return;
+  if (performance.now() - ui.openedAt < 220 && (e.key === 'Home' || e.key === 'Insert' || e.key === 'Escape')) {
+    e.preventDefault();
+    return;
+  }
   if (shell.current() === 'room' && ui.room) {
     if (e.key === 'Escape' || e.key.toUpperCase() === (ui.room.closeKey || 'HOME').toUpperCase() || e.key === 'Home') {
       e.preventDefault(); void action('close'); return;

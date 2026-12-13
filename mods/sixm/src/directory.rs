@@ -146,7 +146,6 @@ pub fn close() {
         return;
     }
     if crate::nui::page_ready(OWNER)
-        && crate::nui::owns_focus(OWNER)
         && crate::nui::visibility(OWNER, false).is_ok()
         && crate::nui::focus(OWNER, false, false).is_ok()
         && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-park"})).is_ok()

@@ -402,8 +402,16 @@ fn answer(
             (ok(json!({ "locked": set.is_some() })), id)
         }
         "world" => {
+            let sync_real_time = req
+                .get("sync_real_time")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let time = req.get("time").and_then(Value::as_str).map(str::to_owned);
-            let minute_ms = req.get("minute_ms").and_then(Value::as_u64).map(|n| n as u32);
+            let minute_ms = req
+                .get("minute_ms")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32)
+                .or_else(|| sync_real_time.then_some(60_000));
             let ambient = req.get("ambient").and_then(Value::as_bool);
             let mode = match req.get("weather_mode").and_then(Value::as_str) {
                 None => None,

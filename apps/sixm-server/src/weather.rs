@@ -66,6 +66,31 @@ fn preset_weight(name: &str) -> u32 {
         .map_or(10, |p| p.weight)
 }
 
+fn transition_weight(current: &str, candidate: &str) -> u32 {
+    let base = preset_weight(candidate);
+    if current.is_empty() {
+        return base;
+    }
+    let cur = current.to_ascii_lowercase();
+    let cand = candidate.to_ascii_lowercase();
+    let natural_neighbor = match cur.as_str() {
+        "extrasunny" => matches!(cand.as_str(), "clear" | "clouds"),
+        "clear" => matches!(cand.as_str(), "extrasunny" | "clouds" | "smog" | "foggy"),
+        "clouds" => matches!(cand.as_str(), "clear" | "overcast" | "foggy" | "smog"),
+        "overcast" => matches!(cand.as_str(), "clouds" | "rain" | "clearing" | "foggy"),
+        "rain" => matches!(cand.as_str(), "overcast" | "thunder" | "clearing"),
+        "thunder" => matches!(cand.as_str(), "rain" | "clearing" | "overcast"),
+        "clearing" => matches!(cand.as_str(), "clear" | "clouds" | "extrasunny"),
+        "foggy" | "smog" => matches!(cand.as_str(), "clear" | "clouds" | "overcast"),
+        _ => false,
+    };
+    if natural_neighbor {
+        base.saturating_mul(3)
+    } else {
+        base
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeatherMode {
     Native,
@@ -205,7 +230,10 @@ impl WeatherController {
             self.pool.clone()
         };
 
-        let total_weight: u64 = candidates.iter().map(|n| u64::from(preset_weight(n))).sum();
+        let total_weight: u64 = candidates
+            .iter()
+            .map(|n| u64::from(transition_weight(&self.current_name, n)))
+            .sum();
         let mut pick = if total_weight > 0 {
             self.next_u64() % total_weight
         } else {
@@ -213,7 +241,7 @@ impl WeatherController {
         };
         let mut chosen = candidates[0].clone();
         for cand in &candidates {
-            let w = u64::from(preset_weight(cand));
+            let w = u64::from(transition_weight(&self.current_name, cand));
             if pick < w {
                 chosen = cand.clone();
                 break;
@@ -399,5 +427,12 @@ mod tests {
         ctl.configure(Some(WeatherMode::Fixed), Some("rain"), None, None)
             .unwrap();
         assert!(ctl.tick().is_none());
+    }
+
+    #[test]
+    fn markov_transition_prefers_natural_neighbors_and_stays_positive() {
+        assert!(transition_weight("overcast", "rain") > preset_weight("rain"));
+        assert!(transition_weight("thunder", "rain") > preset_weight("rain"));
+        assert!(transition_weight("thunder", "extrasunny") >= 1);
     }
 }

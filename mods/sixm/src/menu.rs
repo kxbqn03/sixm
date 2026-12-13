@@ -120,6 +120,7 @@ const RECENT_FILE: &str = "recent-rooms.json";
 const RECENT_MAX: usize = 12;
 const BOOKMARKS_FILE: &str = "bookmarks.json";
 const BOOKMARKS_MAX: usize = 24;
+const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Bookmark {
@@ -517,6 +518,7 @@ struct State {
     prewarmed: bool,
     directory_opened: Option<Instant>,
     directory_retry: Option<Instant>,
+    last_toggle: Option<Instant>,
     /// It has opened by itself, or must not (a server was joined first).
     offered: bool,
     /// The chosen server's key, so a new read keeps the choice.
@@ -709,6 +711,7 @@ pub fn open_browser_from_who(m: &Mod) {
     with(|s| {
         s.room_menu = false;
         s.rebinds = false;
+        s.last_toggle = Some(Instant::now());
     });
 }
 
@@ -720,6 +723,7 @@ fn open_room_menu(m: &Mod) {
         s.rebinds = false;
         s.setup = None;
         s.classic = false;
+        s.last_toggle = Some(Instant::now());
     });
 }
 
@@ -731,6 +735,7 @@ fn set_open(m: &Mod, open: bool) {
             s.directory_retry = None;
         }
         s.open = open;
+        s.last_toggle = Some(Instant::now());
         if !open {
             s.directory_ready = false;
             s.rebinds = false;
@@ -1163,6 +1168,13 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                     m.notify(&format!("sixm：{msg}"), 4000);
                     json!({"ok":true, "msg": msg})
                 }),
+                "room-unfreeze" => {
+                    crate::tp::unfreeze_now(m);
+                    close_now = true;
+                    let msg = "已解除角色/载具锁定并恢复控制";
+                    m.notify(&format!("sixm：{msg}"), 2500);
+                    Ok(json!({"ok":true, "msg": msg}))
+                }
                 "room-bm-save" => match game::player_ped(m).and_then(|ped| game::coords(m, ped)) {
                     None => Err("当前无法获取玩家坐标".to_owned()),
                     Some(pos) => {
@@ -1394,7 +1406,8 @@ pub fn tick(m: &Mod) {
         }
     }
     let chord = keys::pad_pressed(m, keys::Action::Menu);
-    if !console::is_open() {
+    let recently_toggled = with(|s| s.last_toggle.is_some_and(|t| t.elapsed() < TOGGLE_DEBOUNCE));
+    if !console::is_open() && !recently_toggled {
         let menu_key = keys::of(m, keys::Action::Menu);
         let console_key = keys::of(m, keys::Action::Console);
         let insert_unbound = menu_key != vk::INSERT && console_key != vk::INSERT;

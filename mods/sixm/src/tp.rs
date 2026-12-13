@@ -16,22 +16,24 @@ use crate::{net, world};
 mod target;
 
 /// How high above the ground the trip goes (m).
-const HIGH: f32 = 600.0;
+const HIGH: f32 = 350.0;
 /// How long above where we were, above where we go, and set down there
 /// before we are let go.
-const LEAVE: Duration = Duration::from_secs(3);
-const APPROACH: Duration = Duration::from_secs(5);
-const LAND: Duration = Duration::from_millis(2500);
+const LEAVE: Duration = Duration::from_millis(1200);
+const APPROACH: Duration = Duration::from_millis(2000);
+const LAND: Duration = Duration::from_millis(800);
 /// After landing, how long before others' things are made again.
-const SETTLE: Duration = Duration::from_secs(8);
+const SETTLE: Duration = Duration::from_secs(3);
 /// A trip shorter than this (m) goes straight there.
 const NEAR: f32 = 150.0;
 /// Trips farther than this (m) fly through intermediate high-altitude hops
 /// so the streaming/collision engine never swaps distant regions at once.
-const SEGMENT_THRESHOLD: f32 = 900.0;
-const MAX_HOP_DIST: f32 = 750.0;
-const HOP_WAIT: Duration = Duration::from_millis(2200);
-const COLLISION_MAX_WAIT: Duration = Duration::from_secs(10);
+const SEGMENT_THRESHOLD: f32 = 1000.0;
+const MAX_HOP_DIST: f32 = 900.0;
+const HOP_WAIT: Duration = Duration::from_millis(1200);
+const COLLISION_MAX_WAIT: Duration = Duration::from_secs(4);
+/// Hard total watchdog so a teleport can never leave the player frozen indefinitely.
+const MAX_TP_DURATION: Duration = Duration::from_secs(22);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -49,8 +51,11 @@ struct Held {
     hops: Vec<Vector3>,
     hop_index: usize,
     stage: Stage,
+    started_at: Instant,
     since: Instant,
     collision_wait_start: Option<Instant>,
+    ground_tries: u8,
+    settling_unfroze: bool,
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
@@ -63,6 +68,31 @@ fn freeze(m: &Mod, entity: Guid, on: bool) {
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(entity).bool(on));
 }
 
+fn unfreeze_all(m: &Mod, entity: Guid) {
+    freeze(m, entity, false);
+    if let Some(me) = game::player_ped(m) {
+        if me != entity {
+            freeze(m, me, false);
+        }
+        if let Some(car) = world::vehicle_of(m, me) {
+            freeze(m, car, false);
+            world::on_ground(m, car);
+        }
+    }
+}
+
+/// Force-clears any active teleport and unfreezes player + current vehicle immediately.
+pub fn unfreeze_now(m: &Mod) {
+    let active = held().take();
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if let Some(h) = active {
+        unfreeze_all(m, h.entity);
+    } else if let Some(me) = game::player_ped(m) {
+        unfreeze_all(m, me);
+    }
+}
+
 /// Whether a teleport is under way.
 pub fn busy() -> bool {
     held().is_some()
@@ -70,11 +100,11 @@ pub fn busy() -> bool {
 
 /// Lets go at once (the mod is going).
 pub fn stop(m: &Mod) {
-    if let Some(h) = held().take()
-        && h.stage != Stage::Settling
-    {
-        world::set_coords(m, h.entity, h.to);
-        freeze(m, h.entity, false);
+    if let Some(h) = held().take() {
+        if h.stage != Stage::Settling {
+            world::set_coords(m, h.entity, h.to);
+        }
+        unfreeze_all(m, h.entity);
     }
 }
 
@@ -147,8 +177,11 @@ fn start(m: &Mod, to: Vector3, what: &str, probe_ground: bool) -> Result<(), Str
         hops,
         hop_index: 0,
         stage,
+        started_at: Instant::now(),
         since: Instant::now(),
         collision_wait_start: None,
+        ground_tries: 0,
+        settling_unfroze: false,
     });
     m.log(&format!("tp: to {what} at {to}, {:.0} m away", from.distance(to)));
     Ok(())
@@ -162,9 +195,17 @@ pub fn ask_at(x: f32, y: f32, z: f32) {
 }
 
 pub fn ask_waypoint(m: &Mod) -> Result<String, String> {
+    if busy() {
+        return Err("正在传送中，请等待当前传送完成".into());
+    }
     let pos = world::waypoint_coords(m).ok_or("请先在地图 (M / Esc) 打一个紫色目标标点")?;
+    let init_z = if pos.z.is_finite() && pos.z.abs() > 0.5 && (-100.0..=2000.0).contains(&pos.z) {
+        pos.z + 2.0
+    } else {
+        80.0
+    };
     *PLACE.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((Vector3::new(pos.x, pos.y, 120.0), true));
+        Some((Vector3::new(pos.x, pos.y, init_z), true));
     Ok(format!("正飞往地图标点 ({:.0}, {:.0}) 并自动探测地面高度", pos.x, pos.y))
 }
 
@@ -199,6 +240,22 @@ pub fn tick(m: &Mod) {
     }
     let mut held = held();
     let Some(h) = held.as_mut() else { return };
+    if h.stage != Stage::Settling && h.started_at.elapsed() >= MAX_TP_DURATION {
+        if h.probe_ground {
+            for probe_z in [800.0_f32, 500.0, 300.0, 180.0, 100.0, 50.0, 20.0] {
+                if let Some(gz) = world::ground_z_at(m, h.to.x, h.to.y, probe_z) {
+                    h.to.z = clamp_ground_z(gz);
+                    break;
+                }
+            }
+        }
+        world::set_coords(m, h.entity, h.to);
+        unfreeze_all(m, h.entity);
+        m.log("tp: watchdog forced release");
+        m.notify("sixm：传送超时已自动解除锁定", 3500);
+        *held = None;
+        return;
+    }
     match h.stage {
         Stage::Hopping => {
             if let Some(&wp) = h.hops.get(h.hop_index) {
@@ -226,6 +283,7 @@ pub fn tick(m: &Mod) {
                 world::set_coords(m, h.entity, wp);
                 h.hop_index = 0;
                 h.stage = Stage::Hopping;
+                m.notify(&format!("sixm：分段传送 1/{}…", h.hops.len()), 1500);
             } else {
                 request_collision(m, h.entity, high(h.to));
                 world::set_coords(m, h.entity, high(h.to));
@@ -238,6 +296,7 @@ pub fn tick(m: &Mod) {
             if let Some(&wp) = h.hops.get(h.hop_index) {
                 request_collision(m, h.entity, wp);
                 world::set_coords(m, h.entity, wp);
+                m.notify(&format!("sixm：分段传送 {}/{}…", h.hop_index + 1, h.hops.len()), 1500);
             } else {
                 request_collision(m, h.entity, high(h.to));
                 world::set_coords(m, h.entity, high(h.to));
@@ -249,6 +308,7 @@ pub fn tick(m: &Mod) {
             request_collision(m, h.entity, h.to);
             world::set_coords(m, h.entity, h.to);
             h.collision_wait_start = None;
+            h.ground_tries = 0;
             h.stage = Stage::Landing;
         }
         Stage::Landing => {
@@ -260,22 +320,37 @@ pub fn tick(m: &Mod) {
                 request_collision(m, h.entity, h.to);
                 return;
             }
-            h.since = Instant::now();
-            h.collision_wait_start = None;
             if h.probe_ground {
-                for probe_z in [500.0_f32, 260.0, 120.0, 60.0] {
+                let mut found_z = None;
+                for probe_z in [800.0_f32, 500.0, 300.0, 180.0, 100.0, 50.0, 20.0] {
                     if let Some(gz) = world::ground_z_at(m, h.to.x, h.to.y, probe_z) {
-                        h.to.z = clamp_ground_z(gz);
+                        found_z = Some(clamp_ground_z(gz));
                         break;
                     }
                 }
+                if let Some(gz) = found_z {
+                    h.to.z = gz;
+                } else if h.ground_tries < 4 && wait_started.elapsed() < COLLISION_MAX_WAIT {
+                    h.ground_tries += 1;
+                    request_collision(m, h.entity, h.to);
+                    return;
+                }
             }
+            h.since = Instant::now();
+            h.collision_wait_start = None;
             world::set_coords(m, h.entity, h.to);
-            freeze(m, h.entity, false);
+            unfreeze_all(m, h.entity);
             h.stage = Stage::Settling;
             m.log("tp: there");
+            m.notify("sixm：已安全落地并解除锁定", 2500);
         }
-        Stage::Settling => *held = None,
+        Stage::Settling => {
+            if !h.settling_unfroze {
+                unfreeze_all(m, h.entity);
+                h.settling_unfroze = true;
+            }
+            *held = None;
+        }
     }
 }
 
@@ -308,7 +383,7 @@ mod tests {
 
         let dest = Vector3::new(4500.0, 0.0, 30.0);
         let w4500 = build_waypoints(from, dest);
-        assert_eq!(w4500.len(), 5);
+        assert_eq!(w4500.len(), 4);
         let mut prev = from;
         for wp in w4500.iter().chain(std::iter::once(&dest)) {
             let d = (wp.x - prev.x).hypot(wp.y - prev.y);

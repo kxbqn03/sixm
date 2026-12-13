@@ -33,6 +33,7 @@ use crate::{puppets, world};
 pub const KILL_WINDOW: Duration = Duration::from_secs(10);
 pub const RESPAWN_AFTER: Duration = Duration::from_secs(5);
 const CLOCK_SET_EVERY: Duration = Duration::from_secs(1);
+const CLOCK_STEP_EVERY: Duration = Duration::from_millis(100);
 
 struct Combat {
     /// Who hit us last, with what, when.
@@ -44,7 +45,7 @@ struct Combat {
     spawn_point: Option<(Vector3, f32)>,
     /// The world as last applied here.
     applied: Option<World>,
-    weather_freeze_at: Option<Instant>,
+    last_clock_hms: Option<(u8, u8, u8)>,
     clock_checked: Option<Instant>,
     clock_logged: Option<Instant>,
     /// Counts since the connection, for `mod sixm fights`.
@@ -77,7 +78,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     died_at: None,
     spawn_point: None,
     applied: None,
-    weather_freeze_at: None,
+    last_clock_hms: None,
     clock_checked: None,
     clock_logged: None,
     hits_given: 0,
@@ -181,7 +182,7 @@ pub fn set_police(m: &Mod, on: bool) -> String {
 pub fn reset() {
     let mut c = combat();
     c.applied = None;
-    c.weather_freeze_at = None;
+    c.last_clock_hms = None;
     c.clock_checked = None;
     c.last_hit = None;
     c.swing_edge = SwingEdge::default();
@@ -207,7 +208,7 @@ pub fn disconnected(m: &Mod) {
     {
         let mut c = combat();
         c.ai_damage_off_at = None;
-        c.weather_freeze_at = None;
+        c.last_clock_hms = None;
         c.god_mode = false;
     }
     world::set_weather_smooth(m, 0, 0.0);
@@ -543,44 +544,30 @@ fn apply_world(m: &Mod, view: &View) {
     let had_applied = c.applied.is_some();
     let changed = c.applied.is_none_or(|a| a.weather != w.weather || a.ms_per_minute != w.ms_per_minute);
     if changed {
-        if w.weather == 0 {
-            c.weather_freeze_at = None;
-            c.applied = Some(w);
-            drop(c);
-            world::set_weather_smooth(m, 0, 0.0);
-            c = combat();
-        } else if had_applied {
-            c.weather_freeze_at = Some(Instant::now() + Duration::from_secs(13));
-            c.applied = Some(w);
-            drop(c);
-            world::set_weather_smooth(m, w.weather, 12.0);
-            c = combat();
-        } else {
-            c.weather_freeze_at = None;
-            c.applied = Some(w);
-            drop(c);
-            world::set_weather_smooth(m, w.weather, 0.0);
-            c = combat();
-        }
-        m.log(&format!("combat: world applied: {:02}:{:02}, weather {:08x}, {} ms a minute", w.hour, w.minute, w.weather, w.ms_per_minute));
-    } else if c.weather_freeze_at.is_some_and(|at| Instant::now() >= at) {
-        c.weather_freeze_at = None;
+        c.applied = Some(w);
         drop(c);
-        world::freeze_weather(m, true);
+        if w.weather == 0 {
+            world::set_weather_smooth(m, 0, 0.0);
+        } else if had_applied {
+            world::set_weather_smooth(m, w.weather, 30.0);
+        } else {
+            world::set_weather_smooth(m, w.weather, 4.0);
+        }
         c = combat();
+        m.log(&format!("combat: world applied: {:02}:{:02}:{:02}, weather {:08x}, {} ms a minute", w.hour, w.minute, w.second, w.weather, w.ms_per_minute));
     }
-    // The game's own clock is stopped and set to the server's every second:
-    // the game ignores a minute's length set from here (something of the
-    // title's sets its own, a game minute a real second), but a stopped
-    // clock stays stopped.
-    if changed || c.clock_checked.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
+    // Keep synced clock gliding smoothly at up to 10 Hz using World::advanced().
+    let hms = (w.hour, w.minute, w.second);
+    let hms_changed = c.last_clock_hms != Some(hms);
+    if changed || (hms_changed && c.clock_checked.is_none_or(|at| at.elapsed() >= CLOCK_STEP_EVERY)) {
+        c.last_clock_hms = Some(hms);
         c.clock_checked = Some(Instant::now());
         world::stop_clock(m);
         world::set_clock(m, w.hour, w.minute, w.second);
         if c.clock_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
             c.clock_logged = Some(Instant::now());
             let ours = world::clock(m);
-            m.log(&format!("combat: clock {:02}:{:02} (the game reads {ours:?})", w.hour, w.minute));
+            m.log(&format!("combat: clock {:02}:{:02}:{:02} (the game reads {ours:?})", w.hour, w.minute, w.second));
         }
     }
 }

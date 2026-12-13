@@ -145,7 +145,7 @@ pub const TAKE_HOLD: Duration = Duration::from_secs(2);
 /// from others: one who drove off leaves their car to be taken.
 pub const TAKE_HOLD_FAR: f32 = 30.0;
 /// How often the world is sent again, so clocks don't drift apart.
-const WORLD_EVERY: Duration = Duration::from_secs(60);
+const WORLD_EVERY: Duration = Duration::from_secs(20);
 /// How long a player who said [`ClientMsg::Away`] keeps their place: the
 /// others see them leave only if no connection with their key comes by then.
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);

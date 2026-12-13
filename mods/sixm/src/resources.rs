@@ -630,6 +630,7 @@ impl Runtime {
             self.releasing.hold(std::time::Instant::now(), held_controls(m))
         };
         self.capture(m, keep);
+        crate::win_input::tick(menu_open || nui_capture);
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         if text != self.texting {
             m.want_text(text);

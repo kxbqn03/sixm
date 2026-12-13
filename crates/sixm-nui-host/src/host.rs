@@ -22,6 +22,7 @@ use windows::core::{Interface, PCWSTR, PWSTR, w};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     System::LibraryLoader::GetModuleHandleW,
+    System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{
@@ -60,6 +61,7 @@ fn register_class() -> Result<Vec<u16>, String> {
     let cls = WNDCLASSW {
         lpfnWndProc: Some(DefWindowProcW),
         hInstance: unsafe { GetModuleHandleW(null()) },
+        hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
         lpszClassName: c.as_ptr(),
         ..Default::default()
     };
@@ -67,6 +69,18 @@ fn register_class() -> Result<Vec<u16>, String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(c)
+}
+
+fn with_attached_focus(parent: HWND, f: impl FnOnce()) {
+    unsafe {
+        let me = GetCurrentThreadId();
+        let game_tid = GetWindowThreadProcessId(parent, null_mut());
+        let attached = game_tid != 0 && game_tid != me && AttachThreadInput(me, game_tid, 1) != 0;
+        f();
+        if attached {
+            let _ = AttachThreadInput(me, game_tid, 0);
+        }
+    }
 }
 fn window(parent: HWND, class: &[u16]) -> Result<Owned, String> {
     let h = unsafe {
@@ -406,7 +420,9 @@ fn apply_focus(p: &Page, game: HWND, active: bool) {
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
             );
             if p.keyboard && GetForegroundWindow() == game {
-                let _ = p.view.focus();
+                with_attached_focus(game, || {
+                    let _ = p.view.focus();
+                });
             }
         }
     }
@@ -575,9 +591,9 @@ pub fn run() -> Result<(), String> {
             }
             let browser_focused = active && pages.get(&focus).is_some_and(|p| p.visible);
             if had_browser_focus && !browser_focused && unsafe { GetForegroundWindow() == parent } {
-                unsafe {
+                with_attached_focus(parent, || unsafe {
                     SetFocus(parent);
-                }
+                });
             }
             had_browser_focus = browser_focused;
             previously_active = active;

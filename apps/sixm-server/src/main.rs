@@ -96,7 +96,7 @@ struct Args {
     #[arg(long)]
     weather_mode: Option<String>,
     /// Minutes between automatic random weather transitions when `--weather-mode random`.
-    #[arg(long, default_value_t = 15)]
+    #[arg(long, default_value_t = 8)]
     weather_interval_mins: u64,
     /// Comma-separated weather pool used when `--weather-mode random`.
     #[arg(long)]

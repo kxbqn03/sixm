@@ -41,6 +41,7 @@ mod pad_source;
 mod focus_release;
 mod menu;
 mod who;
+mod win_input;
 mod net;
 mod npcs;
 mod nui;
@@ -244,6 +245,7 @@ fn main(m: Mod) {
     let unloader = m.clone();
     m.on_unload(move || {
         tp::stop(&unloader);
+        win_input::restore_on_unload();
         // The mod going must not leave our own character hidden.
         skin::stop(&unloader);
         resources::stop_all(&unloader);
@@ -438,6 +440,10 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "voice" if resources::voice_running() => voice::command(m, w.next(), w.next()),
         "voice" => Err("This server isn't running the voice resource.".into()),
         "tp" => tp::go(m, &w.collect::<Vec<_>>().join(" ")),
+        "unfreeze" => {
+            tp::unfreeze_now(m);
+            Ok("已解除角色/载具锁定并恢复控制".into())
+        }
         "puppets" => match w.next() {
             Some("on") => {
                 puppets::set_on(m, true);

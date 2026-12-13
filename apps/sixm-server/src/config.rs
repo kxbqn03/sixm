@@ -285,7 +285,10 @@ mod tests {
         apply(&mut a, &m, c);
         assert_eq!(a.max_players, 5, "the flag wins");
         assert_eq!(a.bind, "0.0.0.0:30120");
-        assert!(a.weather.is_none() && !a.no_ambient && a.list.is_none());
+        assert_eq!(a.weather.as_deref(), Some("random"));
+        assert_eq!(a.weather_mode.as_deref(), Some("random"));
+        assert_eq!(a.weather_interval_mins, 8);
+        assert!(!a.no_ambient && a.list.is_none());
 
         let c: Config = toml::from_str("weather = \"rain\"\nambient = false\n[list]\nenabled = true\nname = \"x\"\ntags = [\"a\", \"b\"]\n").unwrap();
         let (mut a, m) = parse(&["sixm-server"]);
