@@ -640,6 +640,41 @@ fn local_activity(m: &Mod, my_ped: Option<larp_mod_api::Guid>) -> &'static str {
     "foot"
 }
 
+fn joaat_lower(name: &str) -> u32 {
+    let mut h: u32 = 0;
+    for b in name.bytes() {
+        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+fn world_weather_label(hash: u32) -> String {
+    if hash == 0 {
+        return "本体自由随机".to_owned();
+    }
+    const KNOWN: &[(&str, &str)] = &[
+        ("extrasunny", "艳阳天"),
+        ("clear", "晴朗"),
+        ("clouds", "多云"),
+        ("overcast", "阴天"),
+        ("clearing", "雨后放晴"),
+        ("foggy", "大雾"),
+        ("smog", "薄霾"),
+        ("rain", "阵雨"),
+        ("thunder", "雷暴"),
+    ];
+    for &(name, zh) in KNOWN {
+        if joaat_lower(name) == hash {
+            return zh.to_owned();
+        }
+    }
+    format!("0x{hash:08x}")
+}
+
 fn room_model(m: &Mod) -> serde_json::Value {
     use serde_json::json;
     let Some(v) = net::view() else {
@@ -718,11 +753,14 @@ fn room_model(m: &Mod) -> serde_json::Value {
             })
         })
         .collect();
+    let world_now = net::world_now();
     json!({
         "type": "sixm-room",
         "serverAddr": net::server_addr().unwrap_or_else(|| "已连接服务器".into()),
         "mode": if story::active(m) { "story" } else { "free" },
         "serverRttMs": v.server_rtt.map(|d| d.as_millis().min(99_999) as u32),
+        "worldTime": world_now.map(|w| format!("{:02}:{:02}", w.hour, w.minute)),
+        "worldWeather": world_now.map(|w| world_weather_label(w.weather)),
         "myId": v.id,
         "myName": my_name,
         "tpBusy": crate::tp::busy(),

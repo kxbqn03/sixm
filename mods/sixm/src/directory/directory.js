@@ -249,6 +249,8 @@ function renderRoom() {
   const srvPill = $('roomServerPing');
   srvPill.textContent = '服务器 ' + srvPingTxt;
   srvPill.className = 'ping-pill' + (srvCls ? ' ' + srvCls : '');
+  const worldParts = [r.worldTime, r.worldWeather].filter(Boolean);
+  txt('roomWorld', worldParts.length ? worldParts.join(' · ') : '世界同步中');
 
   const players = r.players || [];
   if (!players.some(p => p.id === ui.roomSelected)) {
@@ -321,7 +323,7 @@ function renderRoom() {
   }
 
   txt('status', `已连接 ${r.serverAddr || ''} · ${(r.players || []).length} 人在线`);
-  txt('keyHint', ` · ${r.insertKey || 'Insert'} 房间列表 · ${r.closeKey || 'End'} 开关本菜单`);
+  txt('keyHint', r.consoleKey ? ` · ${r.consoleKey} 控制台` : '');
 }
 
 function submitDirect() {

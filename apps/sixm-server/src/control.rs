@@ -22,7 +22,9 @@
 //! off until asked for.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use crate::weather::{WeatherController, WeatherMode};
 
 use larp_net::server::Server;
 use larp_net::{PlayerInfo, World};
@@ -104,7 +106,12 @@ fn token(path: &Path) -> std::io::Result<String> {
 /// Starts the channel on `bind` (`host:port`); the bans are `bans.json`,
 /// whose folder also keeps `control.token`. Called from the server's
 /// runtime; a listener of its own, so the game's traffic never waits on it.
-pub fn spawn(server: Server, bind: String, bans: PathBuf) {
+pub fn spawn(
+    server: Server,
+    bind: String,
+    bans: PathBuf,
+    weather_ctl: Arc<Mutex<WeatherController>>,
+) {
     let token_path = bans.with_file_name(TOKEN_FILE);
     let token = match token(&token_path) {
         Ok(t) => t,
@@ -127,11 +134,16 @@ pub fn spawn(server: Server, bind: String, bans: PathBuf) {
         loop {
             match listener.accept().await {
                 Ok((stream, from)) => {
-                    let (server, token, bans) = (server.clone(), token.clone(), bans.clone());
+                    let (server, token, bans, weather_ctl) = (
+                        server.clone(),
+                        token.clone(),
+                        bans.clone(),
+                        weather_ctl.clone(),
+                    );
                     if !from.ip().is_loopback() {
                         continue;
                     }
-                    tokio::spawn(handle(stream, server, token, bans));
+                    tokio::spawn(handle(stream, server, token, bans, weather_ctl));
                 }
                 Err(e) => {
                     eprintln!("control: {e}");
@@ -142,7 +154,13 @@ pub fn spawn(server: Server, bind: String, bans: PathBuf) {
     });
 }
 
-async fn handle(stream: TcpStream, server: Server, token: Arc<String>, bans: PathBuf) {
+async fn handle(
+    stream: TcpStream,
+    server: Server,
+    token: Arc<String>,
+    bans: PathBuf,
+    weather_ctl: Arc<Mutex<WeatherController>>,
+) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     for _ in 0..MAX_LINES {
@@ -153,7 +171,7 @@ async fn handle(stream: TcpStream, server: Server, token: Arc<String>, bans: Pat
         if line.trim().is_empty() {
             continue;
         }
-        let (mut reply, id) = answer(&server, &token, &bans, &line);
+        let (mut reply, id) = answer(&server, &token, &bans, &weather_ctl, &line);
         if let Value::Object(map) = &mut reply {
             map.insert("id".into(), id);
         }
@@ -196,13 +214,20 @@ fn find_player(server: &Server, who: &str) -> Option<PlayerInfo> {
         .cloned()
 }
 
-fn world_json(w: &World) -> Value {
+fn world_json(w: &World, weather_ctl: &WeatherController) -> Value {
+    let ws = weather_ctl.status_json(w.weather);
     json!({
+        "time": format!("{:02}:{:02}", w.hour, w.minute),
         "hour": w.hour,
         "minute": w.minute,
         "second": w.second,
         "ms_per_minute": w.ms_per_minute,
         "weather": format!("{:08x}", w.weather),
+        "weather_name": ws["name"],
+        "weather_mode": ws["mode"],
+        "weather_interval_mins": ws["interval_mins"],
+        "weather_next_secs": ws["next_in_secs"],
+        "weather_pool": ws["pool"],
         "ambient": w.ambient,
     })
 }
@@ -218,37 +243,13 @@ fn set_time(w: &mut World, t: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The game's hash of a weather name (Jenkins one-at-a-time, lower case);
-/// `none` is 0, `0x…` a hash to use as is.
-fn weather_hash(w: &str) -> Result<u32, String> {
-    let w = w.trim();
-    if w.is_empty() {
-        return Err("give a weather".into());
-    }
-    if w.eq_ignore_ascii_case("none") {
-        return Ok(0);
-    }
-    if let Some(hex) = w.strip_prefix("0x") {
-        return u32::from_str_radix(hex, 16).map_err(|e| format!("{w}: {e}"));
-    }
-    Ok(joaat(w))
-}
-
-fn joaat(name: &str) -> u32 {
-    let mut h: u32 = 0;
-    for b in name.bytes() {
-        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
-        h = h.wrapping_add(h << 10);
-        h ^= h >> 6;
-    }
-    h = h.wrapping_add(h << 3);
-    h ^= h >> 11;
-    h.wrapping_add(h << 15)
-}
-
 /// Writes the world, the players and the shared objects to
 /// `world-state.json` in `dir` (the manager's `save`, and the console's).
-pub fn save_state(server: &Server, dir: &Path) -> std::io::Result<(PathBuf, usize, usize)> {
+pub fn save_state(
+    server: &Server,
+    weather_ctl: &Arc<Mutex<WeatherController>>,
+    dir: &Path,
+) -> std::io::Result<(PathBuf, usize, usize)> {
     let objects: Vec<Value> = server
         .objects()
         .iter()
@@ -264,9 +265,13 @@ pub fn save_state(server: &Server, dir: &Path) -> std::io::Result<(PathBuf, usiz
         })
         .collect();
     let players: Vec<Value> = server.players().iter().map(|p| player_json(server, p)).collect();
+    let w_snap = {
+        let ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
+        world_json(&server.world(), &ctl)
+    };
     let state = json!({
         "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        "world": world_json(&server.world()),
+        "world": w_snap,
         "players": players,
         "objects": objects,
     });
@@ -276,7 +281,13 @@ pub fn save_state(server: &Server, dir: &Path) -> std::io::Result<(PathBuf, usiz
 }
 
 /// One request: the answer, and the request's `id` to put in it.
-fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value, Value) {
+fn answer(
+    server: &Server,
+    token: &str,
+    bans_path: &Path,
+    weather_ctl: &Arc<Mutex<WeatherController>>,
+    line: &str,
+) -> (Value, Value) {
     let req: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => return (err(format!("not JSON: {e}")), Value::Null),
@@ -293,6 +304,10 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
             let players = server.players();
             let objects = server.objects();
             let bans = read_bans(bans_path);
+            let w_snap = {
+                let ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                world_json(&server.world(), &ctl)
+            };
             (
                 ok(json!({
                     "addr": server.addr.to_string(),
@@ -303,7 +318,7 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
                     "bans": bans.len(),
                     "locked": server.password().is_some(),
                     "police": server.police_on(),
-                    "world": world_json(&server.world()),
+                    "world": w_snap,
                 })),
                 id,
             )
@@ -377,23 +392,71 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
         }
         "world" => {
             let time = req.get("time").and_then(Value::as_str).map(str::to_owned);
-            let weather = match req.get("weather").and_then(Value::as_str) {
+            let minute_ms = req.get("minute_ms").and_then(Value::as_u64).map(|n| n as u32);
+            let ambient = req.get("ambient").and_then(Value::as_bool);
+            let mode = match req.get("weather_mode").and_then(Value::as_str) {
                 None => None,
-                Some(w) => match weather_hash(w) {
-                    Ok(h) => Some(h),
+                Some(m) => match WeatherMode::parse(m) {
+                    Ok(v) => Some(v),
                     Err(e) => return (err(e), id),
                 },
             };
-            let ambient = req.get("ambient").and_then(Value::as_bool);
-            if time.is_none() && weather.is_none() && ambient.is_none() {
-                return (ok(world_json(&server.world())), id);
+            let weather_arg = req.get("weather").and_then(Value::as_str);
+            let interval_mins = req.get("weather_interval_mins").and_then(Value::as_u64);
+            let pool = req.get("weather_pool").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            });
+            let roll = req
+                .get("weather_roll")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let has_weather_cfg = mode.is_some()
+                || weather_arg.is_some()
+                || interval_mins.is_some()
+                || pool.is_some()
+                || roll;
+            if time.is_none() && minute_ms.is_none() && ambient.is_none() && !has_weather_cfg {
+                let ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                return (ok(world_json(&server.world(), &ctl)), id);
             }
+
+            let weather_hash_out = if has_weather_cfg {
+                let mut ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                if roll && mode.is_none() && weather_arg.is_none() && pool.is_none() {
+                    if let Some(mins) = interval_mins {
+                        ctl.interval_secs = mins.clamp(1, 120) * 60;
+                    }
+                    ctl.mode = WeatherMode::Random;
+                    Some(ctl.roll_now().1)
+                } else {
+                    match ctl.configure(mode, weather_arg, interval_mins, pool) {
+                        Ok(h) => {
+                            if roll && ctl.mode == WeatherMode::Random && h.is_none() {
+                                Some(ctl.roll_now().1)
+                            } else {
+                                h
+                            }
+                        }
+                        Err(e) => return (err(e), id),
+                    }
+                }
+            } else {
+                None
+            };
+
             let mut bad = None;
             let world = server.set_world(|w| {
                 if let Some(t) = &time {
                     bad = set_time(w, t).err();
                 }
-                if let Some(h) = weather {
+                if let Some(ms) = minute_ms {
+                    w.ms_per_minute = ms;
+                }
+                if let Some(h) = weather_hash_out {
                     w.weather = h;
                 }
                 if let Some(a) = ambient {
@@ -402,10 +465,17 @@ fn answer(server: &Server, token: &str, bans_path: &Path, line: &str) -> (Value,
             });
             match bad {
                 Some(e) => (err(e), id),
-                None => (ok(world_json(&world)), id),
+                None => {
+                    let ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                    (ok(world_json(&world, &ctl)), id)
+                }
             }
         }
-        "save" => match save_state(server, bans_path.parent().unwrap_or(Path::new("."))) {
+        "save" => match save_state(
+            server,
+            weather_ctl,
+            bans_path.parent().unwrap_or(Path::new(".")),
+        ) {
             Ok((file, objects, players)) => (ok(json!({ "file": file.display().to_string(), "objects": objects, "players": players })), id),
             Err(e) => (err(format!("not saved: {e}")), id),
         },

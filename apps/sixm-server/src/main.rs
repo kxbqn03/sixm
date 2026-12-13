@@ -55,12 +55,14 @@
 //! the `--hit` player, if one is given) and respawns 5 s later; `--own-car`
 //! makes a shared car parked beside where it starts, its own until it leaves.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod config;
 mod control;
 mod links;
 mod resources;
+mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use larp_net::server::{ServerOptions, start};
@@ -86,9 +88,18 @@ struct Args {
     /// Real milliseconds a game minute (0: the clock stands still).
     #[arg(long, default_value_t = 2000)]
     minute_ms: u32,
-    /// The weather: a weather type's name (hashed as the game does) or hash (hex); none leaves each game's own.
+    /// The weather: a weather type's name (hashed as the game does), `random`, or `none`/empty for native game weather.
     #[arg(long)]
     weather: Option<String>,
+    /// Weather sync mode: `native`, `random`, or `fixed`.
+    #[arg(long)]
+    weather_mode: Option<String>,
+    /// Minutes between automatic random weather transitions when `--weather-mode random`.
+    #[arg(long, default_value_t = 15)]
+    weather_interval_mins: u64,
+    /// Comma-separated weather pool used when `--weather-mode random`.
+    #[arg(long)]
+    weather_pool: Option<String>,
     /// No game people or traffic.
     #[arg(long)]
     no_ambient: bool,
@@ -274,12 +285,23 @@ fn main() {
             if let Err(e) = set_time(&mut world, &args.time) {
                 return eprintln!("--time: {e}");
             }
-            if let Some(w) = &args.weather {
-                match weather_hash(w) {
-                    Ok(h) => world.weather = h,
-                    Err(e) => return eprintln!("--weather: {e}"),
-                }
-            }
+            let pool = args.weather_pool.as_deref().map(|p| {
+                p.split(',')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            });
+            let (ctl, initial_weather) = match weather::WeatherController::new_from_config(
+                args.weather_mode.as_deref(),
+                args.weather.as_deref(),
+                args.weather_interval_mins,
+                pool,
+            ) {
+                Ok(v) => v,
+                Err(e) => return eprintln!("--weather: {e}"),
+            };
+            world.weather = initial_weather;
+            let weather_ctl = Arc::new(Mutex::new(ctl));
             let listed = match &args.list {
                 None => None,
                 Some(site) => match listing_of(&args) {
@@ -298,7 +320,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let bans_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("bans.json");
-            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control, args.password)
+            serve(args.bind, args.max_players, world, weather_ctl, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control, args.password)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -323,34 +345,6 @@ struct Talk {
     every: f32,
 }
 
-/// The game's hash of a name (Jenkins one-at-a-time, lower case).
-fn joaat(name: &str) -> u32 {
-    let mut h: u32 = 0;
-    for b in name.bytes() {
-        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
-        h = h.wrapping_add(h << 10);
-        h ^= h >> 6;
-    }
-    h = h.wrapping_add(h << 3);
-    h ^= h >> 11;
-    h.wrapping_add(h << 15)
-}
-
-/// `none`, a hex hash (`0x...`) or a name.
-fn weather_hash(w: &str) -> Result<u32, String> {
-    let w = w.trim();
-    if w.is_empty() {
-        return Err("give a weather".into());
-    }
-    if w.eq_ignore_ascii_case("none") {
-        return Ok(0);
-    }
-    if let Some(hex) = w.strip_prefix("0x") {
-        return u32::from_str_radix(hex, 16).map_err(|e| format!("{w}: {e}"));
-    }
-    Ok(joaat(w))
-}
-
 fn set_time(world: &mut World, t: &str) -> Result<(), String> {
     let (h, m) = t.split_once(':').ok_or_else(|| format!("`{t}` is not HH:MM"))?;
     let (h, m): (u8, u8) = (h.trim().parse().map_err(|_| format!("`{t}`: hour"))?, m.trim().parse().map_err(|_| format!("`{t}`: minute"))?);
@@ -362,7 +356,13 @@ fn set_time(world: &mut World, t: &str) -> Result<(), String> {
 }
 
 fn show(w: &World) -> String {
-    let weather = if w.weather == 0 { "each game's own".to_owned() } else { format!("{:08x}", w.weather) };
+    let weather = if w.weather == 0 {
+        "each game's own".to_owned()
+    } else if let Some(name) = weather::name_for_hash(w.weather) {
+        format!("{name} ({:08x})", w.weather)
+    } else {
+        format!("{:08x}", w.weather)
+    };
     let clock = if w.ms_per_minute == 0 { "stopped".to_owned() } else { format!("{} ms a minute", w.ms_per_minute) };
     format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}", w.hour, w.minute, if w.ambient { "on" } else { "off" })
 }
@@ -417,7 +417,13 @@ fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str)
 
 /// A line typed into the server, if it is the server's own (else the
 /// resources').
-fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::Path, line: &str) -> Option<String> {
+fn admin(
+    server: &larp_net::server::Server,
+    admins: &Admins,
+    bans: &std::path::Path,
+    weather_ctl: &Arc<Mutex<weather::WeatherController>>,
+    line: &str,
+) -> Option<String> {
     let (cmd, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(c, r)| (c, r.trim()));
     Some(match cmd {
         "" => String::new(),
@@ -427,10 +433,30 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::P
             let w = server.set_world(|w| bad = set_time(w, rest).err());
             bad.unwrap_or_else(|| show(&w))
         }
-        "weather" => match weather_hash(rest) {
-            Ok(h) => show(&server.set_world(|w| w.weather = h)),
-            Err(e) => e,
-        },
+        "weather" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let mut ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = match parts.as_slice() {
+                [] => return Some(format!("weather: {}", ctl.status_json(server.world().weather))),
+                ["next"] => {
+                    ctl.mode = weather::WeatherMode::Random;
+                    Ok(Some(ctl.roll_now().1))
+                }
+                ["random"] => ctl.configure(Some(weather::WeatherMode::Random), None, None, None),
+                ["random", mins] => match mins.parse::<u64>() {
+                    Ok(m) => ctl.configure(Some(weather::WeatherMode::Random), None, Some(m), None),
+                    Err(_) => Err("weather random [minutes]".into()),
+                },
+                ["none"] | ["native"] => ctl.configure(Some(weather::WeatherMode::Native), None, None, None),
+                [other, ..] => ctl.configure(Some(weather::WeatherMode::Fixed), Some(other), None, None),
+            };
+            drop(ctl);
+            match changed {
+                Ok(Some(h)) => show(&server.set_world(|w| w.weather = h)),
+                Ok(None) => show(&server.world()),
+                Err(e) => e,
+            }
+        }
         "ambient" => match rest {
             "on" | "off" => show(&server.set_world(|w| w.ambient = rest == "on")),
             _ => "ambient on|off".into(),
@@ -521,7 +547,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, bans: &std::path::P
         },
         "save" => {
             let dir = bans.parent().unwrap_or(std::path::Path::new("."));
-            match control::save_state(server, dir) {
+            match control::save_state(server, weather_ctl, dir) {
                 Ok((file, objects, players)) => format!("saved to {} ({objects} objects, {players} players)", file.display()),
                 Err(e) => format!("not saved: {e}"),
             }
@@ -615,6 +641,7 @@ fn serve(
     bind: String,
     max_players: usize,
     world: World,
+    weather_ctl: Arc<Mutex<weather::WeatherController>>,
     listed: Option<(String, ToList)>,
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
@@ -658,7 +685,7 @@ fn serve(
         let bans_now = control::read_bans(&bans);
         server.set_bans(control::ban_keys(&bans_now));
         if let Some(addr) = &control {
-            control::spawn(server.clone(), addr.clone(), bans.clone());
+            control::spawn(server.clone(), addr.clone(), bans.clone(), weather_ctl.clone());
         }
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} world: {}", stamp(), show(&server.world()));
@@ -680,6 +707,7 @@ fn serve(
         });
         let mut listed = listed;
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
+        let mut weather_tick = tokio::time::interval(Duration::from_secs(1));
         let mut console = true;
         // Typed lines, read on a thread of their own (stdin blocks).
         let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -693,6 +721,13 @@ fn serve(
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
+                _ = weather_tick.tick() => {
+                    let next = weather_ctl.lock().unwrap_or_else(|e| e.into_inner()).tick();
+                    if let Some((name, hash)) = next {
+                        server.set_world(|w| w.weather = hash);
+                        println!("{} weather: auto cycle -> {} ({:08x})", stamp(), name, hash);
+                    }
+                }
                 _ = beats.tick(), if !listed.is_empty() => {
                     for (site, to, last, mode) in &mut listed {
                         let mut listing = to.listing.clone();
@@ -720,7 +755,7 @@ fn serve(
                 }
                 line = lines.recv(), if console => match line {
                     Some(line) => {
-                        let said = admin(&server, &admins, &bans, &line).unwrap_or_else(|| resources.console(&line));
+                        let said = admin(&server, &admins, &bans, &weather_ctl, &line).unwrap_or_else(|| resources.console(&line));
                         if !said.is_empty() {
                             println!("{} {said}", stamp());
                         }

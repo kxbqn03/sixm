@@ -59,6 +59,9 @@ pub struct Config {
     time: Option<String>,
     minute_ms: Option<u32>,
     weather: Option<String>,
+    weather_mode: Option<String>,
+    weather_interval_mins: Option<u64>,
+    weather_pool: Option<Vec<String>>,
     ambient: Option<bool>,
     first_join: Option<bool>,
     resources: Option<String>,
@@ -131,6 +134,21 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("weather")
     {
         args.weather = (!w.trim().is_empty()).then_some(w);
+    }
+    if let Some(m) = c.weather_mode
+        && !flag("weather_mode")
+    {
+        args.weather_mode = (!m.trim().is_empty()).then_some(m);
+    }
+    if let Some(mins) = c.weather_interval_mins
+        && !flag("weather_interval_mins")
+    {
+        args.weather_interval_mins = mins;
+    }
+    if let Some(pool) = c.weather_pool
+        && !flag("weather_pool")
+    {
+        args.weather_pool = Some(pool.join(","));
     }
     if let Some(a) = c.ambient
         && !flag("no_ambient")
@@ -251,6 +269,16 @@ mod tests {
         assert_eq!((a.name.as_str(), a.tags.as_str()), ("x", "a,b"));
 
         assert!(toml::from_str::<Config>("bnid = \"x\"").is_err(), "a misspelt setting is an error, not ignored");
+
+        let c_dyn: Config = toml::from_str(
+            "weather_mode = \"random\"\nweather_interval_mins = 10\nweather_pool = [\"clear\", \"rain\"]\n",
+        )
+        .unwrap();
+        let (mut a2, m2) = parse(&["sixm-server"]);
+        apply(&mut a2, &m2, c_dyn);
+        assert_eq!(a2.weather_mode.as_deref(), Some("random"));
+        assert_eq!(a2.weather_interval_mins, 10);
+        assert_eq!(a2.weather_pool.as_deref(), Some("clear,rain"));
     }
 
     #[test]

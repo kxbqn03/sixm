@@ -44,6 +44,7 @@ struct Combat {
     spawn_point: Option<(Vector3, f32)>,
     /// The world as last applied here.
     applied: Option<World>,
+    weather_freeze_at: Option<Instant>,
     clock_checked: Option<Instant>,
     clock_logged: Option<Instant>,
     /// Counts since the connection, for `mod sixm fights`.
@@ -75,6 +76,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     died_at: None,
     spawn_point: None,
     applied: None,
+    weather_freeze_at: None,
     clock_checked: None,
     clock_logged: None,
     hits_given: 0,
@@ -135,6 +137,7 @@ pub fn set_police(m: &Mod, on: bool) -> String {
 pub fn reset() {
     let mut c = combat();
     c.applied = None;
+    c.weather_freeze_at = None;
     c.clock_checked = None;
     c.last_hit = None;
     c.swing_edge = SwingEdge::default();
@@ -152,7 +155,12 @@ pub fn disconnected(m: &Mod) {
     if let Some(player) = game::player_ped(m) {
         world::puppets_can_hurt(m, player, true);
     }
-    combat().ai_damage_off_at = None;
+    {
+        let mut c = combat();
+        c.ai_damage_off_at = None;
+        c.weather_freeze_at = None;
+    }
+    world::set_weather_smooth(m, 0, 0.0);
 }
 
 pub fn set_spawn_point(m: &Mod, what: &str) -> Result<String, String> {
@@ -474,11 +482,34 @@ fn apply_world(m: &Mod, view: &View) {
         world::no_ambient_this_frame(m);
     }
     let mut c = combat();
+    let had_applied = c.applied.is_some();
     let changed = c.applied.is_none_or(|a| a.weather != w.weather || a.ms_per_minute != w.ms_per_minute);
     if changed {
-        world::set_weather(m, w.weather);
-        c.applied = Some(w);
+        if w.weather == 0 {
+            c.weather_freeze_at = None;
+            c.applied = Some(w);
+            drop(c);
+            world::set_weather_smooth(m, 0, 0.0);
+            c = combat();
+        } else if had_applied {
+            c.weather_freeze_at = Some(Instant::now() + Duration::from_secs(13));
+            c.applied = Some(w);
+            drop(c);
+            world::set_weather_smooth(m, w.weather, 12.0);
+            c = combat();
+        } else {
+            c.weather_freeze_at = None;
+            c.applied = Some(w);
+            drop(c);
+            world::set_weather_smooth(m, w.weather, 0.0);
+            c = combat();
+        }
         m.log(&format!("combat: world applied: {:02}:{:02}, weather {:08x}, {} ms a minute", w.hour, w.minute, w.weather, w.ms_per_minute));
+    } else if c.weather_freeze_at.is_some_and(|at| Instant::now() >= at) {
+        c.weather_freeze_at = None;
+        drop(c);
+        world::freeze_weather(m, true);
+        c = combat();
     }
     // The game's own clock is stopped and set to the server's every second:
     // the game ignores a minute's length set from here (something of the

@@ -714,6 +714,10 @@ pub fn server_addr() -> Option<String> {
     net().server.clone()
 }
 
+pub fn world_now() -> Option<larp_net::World> {
+    view().and_then(|v| v.world_now())
+}
+
 pub fn ping_all() -> bool {
     let n = net();
     let Some(c) = n.client.as_ref() else {

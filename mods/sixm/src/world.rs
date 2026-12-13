@@ -842,17 +842,54 @@ pub fn stop_clock(m: &Mod) {
     m.call(n::PAUSE_CLOCK, &Args::new().bool(true).int(0));
 }
 
+/// Freezes or unfreezes the current game weather (`_SET_WEATHER_TYPE_FROZEN`).
+pub fn freeze_weather(m: &Mod, frozen: bool) {
+    m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(frozen));
+}
+
+/// Sets the weather (`SET_WEATHER_TYPE`); when `transition_s > 0.0`, blends
+/// smoothly over `transition_s` seconds before freezing; `0` releases control
+/// back to native free random weather.
+pub fn set_weather_smooth(m: &Mod, hash: u32, transition_s: f32) {
+    if hash == 0 {
+        freeze_weather(m, false);
+        m.call(n::CLEAR_OVERRIDE_WEATHER, &Args::new());
+        return;
+    }
+    if transition_s > 0.0 {
+        freeze_weather(m, false);
+        m.call(
+            n::SET_WEATHER_TYPE,
+            &Args::new()
+                .hash(hash)
+                .bool(true)
+                .bool(true)
+                .bool(true)
+                .float(transition_s)
+                .bool(false)
+                .bool(false),
+        );
+    } else {
+        m.call(
+            n::SET_WEATHER_TYPE,
+            &Args::new()
+                .hash(hash)
+                .bool(true)
+                .bool(true)
+                .bool(true)
+                .float(0.0)
+                .bool(false)
+                .bool(false),
+        );
+        freeze_weather(m, true);
+    }
+}
+
 /// Sets the weather now and holds it (`SET_WEATHER_TYPE`, title+0x3E920D0:
 /// the type's hash, three bools, the transition time, two bools); 0 lets
 /// the game's own weather go on.
 pub fn set_weather(m: &Mod, hash: u32) {
-    if hash == 0 {
-        m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(false));
-        m.call(n::CLEAR_OVERRIDE_WEATHER, &Args::new());
-        return;
-    }
-    m.call(n::SET_WEATHER_TYPE, &Args::new().hash(hash).bool(true).bool(true).bool(true).float(0.0).bool(false).bool(false));
-    m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(true));
+    set_weather_smooth(m, hash, 0.0);
 }
 
 /// No ambient people or traffic this frame.
