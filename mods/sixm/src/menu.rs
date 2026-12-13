@@ -118,6 +118,41 @@ impl RecentRoom {
 
 const RECENT_FILE: &str = "recent-rooms.json";
 const RECENT_MAX: usize = 12;
+const BOOKMARKS_FILE: &str = "bookmarks.json";
+const BOOKMARKS_MAX: usize = 24;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Bookmark {
+    name: String,
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+impl Bookmark {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "x": (self.x * 10.0).round() / 10.0,
+            "y": (self.y * 10.0).round() / 10.0,
+            "z": (self.z * 10.0).round() / 10.0,
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let name = v.get("name")?.as_str()?.trim().to_owned();
+        if name.is_empty() {
+            return None;
+        }
+        let x = v.get("x")?.as_f64()? as f32;
+        let y = v.get("y")?.as_f64()? as f32;
+        let z = v.get("z")?.as_f64()? as f32;
+        if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+            return None;
+        }
+        Some(Self { name, x, y, z })
+    }
+}
 
 fn epoch_secs() -> u64 {
     SystemTime::now()
@@ -127,6 +162,25 @@ fn epoch_secs() -> u64 {
 
 fn recent_path(m: &Mod) -> PathBuf {
     m.data_dir().join(RECENT_FILE)
+}
+
+fn bookmarks_path(m: &Mod) -> PathBuf {
+    m.data_dir().join(BOOKMARKS_FILE)
+}
+
+fn save_json_atomic(path: &Path, val: &serde_json::Value) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(val) {
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::write(path, &bytes);
+            }
+        }
+    }
 }
 
 fn load_recent_at(path: &Path) -> Vec<RecentRoom> {
@@ -142,19 +196,51 @@ fn load_recent_at(path: &Path) -> Vec<RecentRoom> {
 }
 
 fn save_recent_at(path: &Path, rows: &[RecentRoom]) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let arr: Vec<serde_json::Value> = rows.iter().map(RecentRoom::to_json).collect();
-    if let Ok(bytes) = serde_json::to_vec_pretty(&arr) {
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            if std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-                let _ = std::fs::write(path, &bytes);
-            }
-        }
+    save_json_atomic(path, &serde_json::Value::Array(arr));
+}
+
+fn load_bookmarks_at(path: &Path) -> Vec<Bookmark> {
+    std::fs::read(path)
+        .ok()
+        .filter(|b| b.len() <= 64 * 1024)
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| {
+            v.as_array()
+                .map(|arr| arr.iter().filter_map(Bookmark::from_json).collect())
+        })
+        .unwrap_or_default()
+}
+
+fn save_bookmarks_at(path: &Path, rows: &[Bookmark]) {
+    let arr: Vec<serde_json::Value> = rows.iter().map(Bookmark::to_json).collect();
+    save_json_atomic(path, &serde_json::Value::Array(arr));
+}
+
+fn save_bookmark_at(path: &Path, name: &str, x: f32, y: f32, z: f32) -> Vec<Bookmark> {
+    let clean: String = name.trim().chars().take(28).collect();
+    let mut rows = load_bookmarks_at(path);
+    let final_name = if clean.is_empty() {
+        format!("地标 #{}", rows.len() + 1)
+    } else {
+        clean
+    };
+    rows.retain(|r| !r.name.eq_ignore_ascii_case(&final_name));
+    rows.insert(0, Bookmark { name: final_name, x, y, z });
+    rows.truncate(BOOKMARKS_MAX);
+    save_bookmarks_at(path, &rows);
+    rows
+}
+
+fn remove_bookmark_at(path: &Path, name: &str) -> Vec<Bookmark> {
+    let key = name.trim();
+    let mut rows = load_bookmarks_at(path);
+    let before = rows.len();
+    rows.retain(|r| !r.name.eq_ignore_ascii_case(key));
+    if rows.len() != before {
+        save_bookmarks_at(path, &rows);
     }
+    rows
 }
 
 fn record_recent_at(path: &Path, addr: &str, name: &str, has_password: bool, now: u64) {
@@ -754,6 +840,11 @@ fn room_model(m: &Mod) -> serde_json::Value {
         })
         .collect();
     let world_now = net::world_now();
+    let in_vehicle = my_ped.and_then(|p| world::vehicle_of(m, p)).is_some();
+    let bookmarks: Vec<_> = load_bookmarks_at(&bookmarks_path(m))
+        .iter()
+        .map(Bookmark::to_json)
+        .collect();
     json!({
         "type": "sixm-room",
         "serverAddr": net::server_addr().unwrap_or_else(|| "已连接服务器".into()),
@@ -761,6 +852,9 @@ fn room_model(m: &Mod) -> serde_json::Value {
         "serverRttMs": v.server_rtt.map(|d| d.as_millis().min(99_999) as u32),
         "worldTime": world_now.map(|w| format!("{:02}:{:02}", w.hour, w.minute)),
         "worldWeather": world_now.map(|w| world_weather_label(w.weather)),
+        "godMode": crate::combat::god_mode(),
+        "inVehicle": in_vehicle,
+        "bookmarks": bookmarks,
         "myId": v.id,
         "myName": my_name,
         "tpBusy": crate::tp::busy(),
@@ -930,6 +1024,60 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                     close_now = true;
                     m.notify("已断开当前联机房间", 4000);
                     Ok(json!({"ok":true}))
+                }
+                "room-fix-car" => crate::combat::fix_my_vehicle(m).map(|msg| {
+                    m.notify(&format!("sixm：{msg}"), 3000);
+                    json!({"ok":true, "msg": msg})
+                }),
+                "room-heal" => crate::combat::heal_self(m).map(|msg| {
+                    m.notify(&format!("sixm：{msg}"), 2500);
+                    json!({"ok":true, "msg": msg})
+                }),
+                "room-clear-wanted" => crate::combat::clear_my_wanted(m).map(|msg| {
+                    m.notify(&format!("sixm：{msg}"), 2500);
+                    json!({"ok":true, "msg": msg})
+                }),
+                "room-god" => {
+                    let next = !crate::combat::god_mode();
+                    crate::combat::set_god_mode(m, next).map(|on| {
+                        let msg = if on { "已开启本机联机无敌" } else { "已关闭本机联机无敌" };
+                        m.notify(&format!("sixm：{msg}"), 2500);
+                        json!({"ok":true, "godMode": on, "msg": msg})
+                    })
+                }
+                "room-tp-waypoint" => crate::tp::ask_waypoint(m).map(|msg| {
+                    close_now = true;
+                    m.notify(&format!("sixm：{msg}"), 4000);
+                    json!({"ok":true, "msg": msg})
+                }),
+                "room-bm-save" => match game::player_ped(m).and_then(|ped| game::coords(m, ped)) {
+                    None => Err("当前无法获取玩家坐标".to_owned()),
+                    Some(pos) => {
+                        let name = data["name"].as_str().unwrap_or("");
+                        let list = save_bookmark_at(&bookmarks_path(m), name, pos.x, pos.y, pos.z);
+                        let bms: Vec<_> = list.iter().map(Bookmark::to_json).collect();
+                        let saved_name = list.first().map(|b| b.name.as_str()).unwrap_or("地标");
+                        m.notify(&format!("已收藏坐标：{saved_name}"), 2500);
+                        Ok(json!({"ok":true, "bookmarks": bms, "msg": format!("已保存「{saved_name}」")}))
+                    }
+                },
+                "room-bm-tp" => {
+                    let name = data["name"].as_str().unwrap_or("").trim();
+                    let list = load_bookmarks_at(&bookmarks_path(m));
+                    if let Some(bm) = list.iter().find(|b| b.name.eq_ignore_ascii_case(name)) {
+                        crate::tp::ask_at(bm.x, bm.y, bm.z);
+                        close_now = true;
+                        m.notify(&format!("正分段传送至地标「{}」", bm.name), 3500);
+                        Ok(json!({"ok":true}))
+                    } else {
+                        Err("未找到该收藏坐标".into())
+                    }
+                }
+                "room-bm-del" => {
+                    let name = data["name"].as_str().unwrap_or("");
+                    let list = remove_bookmark_at(&bookmarks_path(m), name);
+                    let bms: Vec<_> = list.iter().map(Bookmark::to_json).collect();
+                    Ok(json!({"ok":true, "bookmarks": bms}))
                 }
                 "classic" => {
                     close_now = true;
@@ -1972,6 +2120,26 @@ mod direct_and_recent_tests {
 
         remove_recent_at(&path, "10.0.0.10:30120");
         assert!(!load_recent_at(&path).iter().any(|r| r.addr == "10.0.0.10:30120"));
+    }
+
+    #[test]
+    fn bookmarks_save_dedup_cap_and_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(BOOKMARKS_FILE);
+        for i in 1..=28 {
+            save_bookmark_at(&path, &format!("Spot {i}"), i as f32, 10.0, 20.0);
+        }
+        let rows = load_bookmarks_at(&path);
+        assert_eq!(rows.len(), BOOKMARKS_MAX);
+        assert_eq!(rows[0].name, "Spot 28");
+
+        save_bookmark_at(&path, "Spot 20", 99.0, 88.0, 77.0);
+        let rows2 = load_bookmarks_at(&path);
+        assert_eq!(rows2[0].name, "Spot 20");
+        assert!((rows2[0].x - 99.0).abs() < 0.01);
+
+        let rows3 = remove_bookmark_at(&path, "Spot 20");
+        assert!(!rows3.iter().any(|b| b.name == "Spot 20"));
     }
 }
 

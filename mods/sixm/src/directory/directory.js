@@ -232,6 +232,43 @@ function pingStyle(ms) {
   return [`${ms} ms`, 'bad'];
 }
 
+function renderBookmarks(list) {
+  const box = $('bmList');
+  if (!box) return;
+  const rows = Array.isArray(list) ? list : [];
+  box.replaceChildren();
+  if (!rows.length) {
+    const em = document.createElement('span');
+    em.className = 'bm-empty';
+    em.textContent = '暂无地标收藏';
+    box.append(em);
+    return;
+  }
+  for (const bm of rows) {
+    const chip = document.createElement('span');
+    chip.className = 'bm-chip';
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'bm-go';
+    go.textContent = bm.name;
+    go.title = `传送到 (${bm.x}, ${bm.y}, ${bm.z})`;
+    go.onclick = () => void action('room-bm-tp', { name: bm.name });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'bm-del';
+    del.textContent = '×';
+    del.title = '移除地标';
+    del.onclick = () => void action('room-bm-del', { name: bm.name }).then(res => {
+      if (res?.bookmarks && ui.room) {
+        ui.room.bookmarks = res.bookmarks;
+        renderBookmarks(res.bookmarks);
+      }
+    });
+    chip.append(go, del);
+    box.append(chip);
+  }
+}
+
 function renderRoom() {
   const r = ui.room;
   if (!r) return;
@@ -251,6 +288,17 @@ function renderRoom() {
   srvPill.className = 'ping-pill' + (srvCls ? ' ' + srvCls : '');
   const worldParts = [r.worldTime, r.worldWeather].filter(Boolean);
   txt('roomWorld', worldParts.length ? worldParts.join(' · ') : '世界同步中');
+
+  const godBtn = $('roomGod');
+  if (godBtn) {
+    const on = !!r.godMode;
+    godBtn.textContent = on ? '无敌：已开' : '无敌：关';
+    godBtn.setAttribute('aria-pressed', String(on));
+    godBtn.classList.toggle('god-on', on);
+  }
+  const fixBtn = $('roomFixCar');
+  if (fixBtn) fixBtn.disabled = ui.pending || r.inVehicle === false;
+  renderBookmarks(r.bookmarks);
 
   const players = r.players || [];
   if (!players.some(p => p.id === ui.roomSelected)) {
@@ -437,6 +485,31 @@ $('roomPing').onclick = () => action('room-ping');
 $('roomBrowse').onclick = () => action('room-open-browser');
 $('roomSettings').onclick = () => action('settings');
 $('roomClassic').onclick = () => action('classic');
+$('roomFixCar').onclick = () => void action('room-fix-car').then(res => { if (res?.msg) txt('roomStatus', res.msg); });
+$('roomHeal').onclick = () => void action('room-heal').then(res => { if (res?.msg) txt('roomStatus', res.msg); });
+$('roomClearWanted').onclick = () => void action('room-clear-wanted').then(res => { if (res?.msg) txt('roomStatus', res.msg); });
+$('roomGod').onclick = () => void action('room-god').then(res => {
+  if (ui.room && typeof res?.godMode === 'boolean') {
+    ui.room.godMode = res.godMode;
+    renderRoom();
+  }
+  if (res?.msg) txt('roomStatus', res.msg);
+});
+$('roomTpWp').onclick = () => void action('room-tp-waypoint');
+$('bmSave').onclick = () => void action('room-bm-save', { name: $('bmName').value }).then(res => {
+  if (res?.bookmarks && ui.room) {
+    ui.room.bookmarks = res.bookmarks;
+    $('bmName').value = '';
+    renderBookmarks(res.bookmarks);
+  }
+  if (res?.msg) txt('roomStatus', res.msg);
+});
+$('bmName').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    $('bmSave').click();
+  }
+});
 $('roomDisconnect').onclick = () => action('room-disconnect');
 $('roomCopyAddr').onclick = async () => {
   const addr = ui.room?.serverAddr || '';

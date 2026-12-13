@@ -180,6 +180,21 @@
         </div>
       </header>
 
+      <section class="room-tools" aria-label="快捷工具与地标收藏">
+        <div class="room-tool-btns">
+          <button class="quiet sm" id="roomFixCar" type="button">修车 / 扶正</button>
+          <button class="quiet sm" id="roomHeal" type="button">一键满血</button>
+          <button class="quiet sm" id="roomClearWanted" type="button">一键消星</button>
+          <button class="quiet sm" id="roomGod" type="button" aria-pressed="false">无敌：关</button>
+          <button class="quiet sm pill-accent" id="roomTpWp" type="button">飞往地图标点</button>
+        </div>
+        <div class="room-bm-row">
+          <input id="bmName" class="bm-input" type="text" maxlength="28" autocomplete="off" placeholder="输入地标名（例 海滩赛道）" aria-label="地标名称">
+          <button class="quiet sm" id="bmSave" type="button">+ 收藏此处</button>
+          <div class="bm-list" id="bmList" aria-label="坐标收藏列表"><span class="bm-empty">暂无地标收藏</span></div>
+        </div>
+      </section>
+
       <div class="room-players-head" aria-hidden="true">
         <span>在线玩家与距离</span>
         <span>状态 / 延迟 / 快捷传送</span>

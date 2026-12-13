@@ -58,6 +58,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod automation;
 mod config;
 mod control;
 mod links;
@@ -100,6 +101,18 @@ struct Args {
     /// Comma-separated weather pool used when `--weather-mode random`.
     #[arg(long)]
     weather_pool: Option<String>,
+    /// Greeting message sent to joining players (`{name}`, `{players}`).
+    #[arg(long, default_value = "")]
+    welcome_msg: String,
+    /// Periodic room announcement message.
+    #[arg(long, default_value = "")]
+    announce_msg: String,
+    /// Minutes between periodic room announcements (`0`: off).
+    #[arg(long, default_value_t = 0)]
+    announce_interval_mins: u64,
+    /// Minutes between automatic rolling world snapshots (`0`: off).
+    #[arg(long, default_value_t = 15)]
+    auto_save_mins: u64,
     /// No game people or traffic.
     #[arg(long)]
     no_ambient: bool,
@@ -302,6 +315,12 @@ fn main() {
             };
             world.weather = initial_weather;
             let weather_ctl = Arc::new(Mutex::new(ctl));
+            let auto_ctl = Arc::new(Mutex::new(automation::AutomationState::new(
+                args.welcome_msg.clone(),
+                args.announce_msg.clone(),
+                args.announce_interval_mins,
+                args.auto_save_mins,
+            )));
             let listed = match &args.list {
                 None => None,
                 Some(site) => match listing_of(&args) {
@@ -320,7 +339,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let bans_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("bans.json");
-            serve(args.bind, args.max_players, world, weather_ctl, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control, args.password)
+            serve(args.bind, args.max_players, world, weather_ctl, auto_ctl, listed, cert, (dir, admins), args.own_peds, character_names, bans_path, args.control, args.password)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -642,6 +661,7 @@ fn serve(
     max_players: usize,
     world: World,
     weather_ctl: Arc<Mutex<weather::WeatherController>>,
+    auto_ctl: Arc<Mutex<automation::AutomationState>>,
     listed: Option<(String, ToList)>,
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
@@ -677,6 +697,12 @@ fn serve(
             Err(e) => return eprintln!("could not start: {e}"),
         };
         server.set_own_peds(own_peds);
+        {
+            let w = auto_ctl.lock().unwrap_or_else(|e| e.into_inner()).welcome_msg.clone();
+            if !w.is_empty() {
+                server.set_welcome_msg(w);
+            }
+        }
         // A locked server: the password games must give to join.
         if let Some(password) = password.as_deref() {
             server.set_password(Some(password));
@@ -684,8 +710,9 @@ fn serve(
         // Bans on disk, read now: the manager (and `ban`) keep the file.
         let bans_now = control::read_bans(&bans);
         server.set_bans(control::ban_keys(&bans_now));
+        let snap_base = bans.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
         if let Some(addr) = &control {
-            control::spawn(server.clone(), addr.clone(), bans.clone(), weather_ctl.clone());
+            control::spawn(server.clone(), addr.clone(), bans.clone(), weather_ctl.clone(), auto_ctl.clone());
         }
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} world: {}", stamp(), show(&server.world()));
@@ -726,6 +753,26 @@ fn serve(
                     if let Some((name, hash)) = next {
                         server.set_world(|w| w.weather = hash);
                         println!("{} weather: auto cycle -> {} ({:08x})", stamp(), name, hash);
+                    }
+                    let (ann, do_save) = {
+                        let mut au = auto_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                        (au.tick_announce(), au.tick_auto_save())
+                    };
+                    if let Some(msg) = ann {
+                        for p in server.players() {
+                            server.notice(p.id, &msg);
+                        }
+                        println!("{} announce -> {}", stamp(), msg);
+                    }
+                    if do_save {
+                        if let Ok((_, obj, ply)) = automation::rolling_save_snapshot(
+                            &server,
+                            &weather_ctl,
+                            &snap_base,
+                            automation::ROLLING_KEEP_LAST,
+                        ) {
+                            println!("{} auto-save -> world-state.json ({obj} objects, {ply} players)", stamp());
+                        }
                     }
                 }
                 _ = beats.tick(), if !listed.is_empty() => {

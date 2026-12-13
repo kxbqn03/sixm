@@ -45,6 +45,7 @@ enum Stage {
 struct Held {
     entity: Guid,
     to: Vector3,
+    probe_ground: bool,
     hops: Vec<Vector3>,
     hop_index: usize,
     stage: Stage,
@@ -114,12 +115,12 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     if busy() { return Err("still teleporting".into()); }
     let [x,y,z]=target::destination(s.pos,received.elapsed())?;
     let to=Vector3::new(x,y,z);
-    start(m, to, &format!("#{}", player.id))?;
+    start(m, to, &format!("#{}", player.id), false)?;
     Ok(format!("teleporting to {} (#{})", player.name, player.id))
 }
 
 /// Sets off to `to`.
-fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
+fn start(m: &Mod, to: Vector3, what: &str, probe_ground: bool) -> Result<(), String> {
     if busy() {
         return Err("still teleporting".into());
     }
@@ -142,6 +143,7 @@ fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
     *held() = Some(Held {
         entity,
         to,
+        probe_ground,
         hops,
         hop_index: 0,
         stage,
@@ -153,10 +155,17 @@ fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
 }
 
 /// A place a server's script asked for, kept for [`tick`].
-static PLACE: Mutex<Option<Vector3>> = Mutex::new(None);
+static PLACE: Mutex<Option<(Vector3, bool)>> = Mutex::new(None);
 
 pub fn ask_at(x: f32, y: f32, z: f32) {
-    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vector3::new(x, y, z));
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, z), false));
+}
+
+pub fn ask_waypoint(m: &Mod) -> Result<String, String> {
+    let pos = world::waypoint_coords(m).ok_or("请先在地图 (M / Esc) 打一个紫色目标标点")?;
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((Vector3::new(pos.x, pos.y, 120.0), true));
+    Ok(format!("正飞往地图标点 ({:.0}, {:.0}) 并自动探测地面高度", pos.x, pos.y))
 }
 
 /// Whether a teleport is asked for or under way.
@@ -183,8 +192,8 @@ pub fn tick(m: &Mod) {
         }
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(to) = place
-        && let Err(e) = start(m, to, "a place")
+    if let Some((to, probe_ground)) = place
+        && let Err(e) = start(m, to, if probe_ground { "waypoint" } else { "a place" }, probe_ground)
     {
         m.notify(&e, 4000);
     }
@@ -253,6 +262,14 @@ pub fn tick(m: &Mod) {
             }
             h.since = Instant::now();
             h.collision_wait_start = None;
+            if h.probe_ground {
+                for probe_z in [500.0_f32, 260.0, 120.0, 60.0] {
+                    if let Some(gz) = world::ground_z_at(m, h.to.x, h.to.y, probe_z) {
+                        h.to.z = clamp_ground_z(gz);
+                        break;
+                    }
+                }
+            }
             world::set_coords(m, h.entity, h.to);
             freeze(m, h.entity, false);
             h.stage = Stage::Settling;
@@ -262,9 +279,23 @@ pub fn tick(m: &Mod) {
     }
 }
 
+fn clamp_ground_z(z: f32) -> f32 {
+    if !z.is_finite() {
+        return 25.0;
+    }
+    (z + 1.2).clamp(-100.0, 3500.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_ground_z_lifts_safely_and_guards_bounds() {
+        assert!((clamp_ground_z(12.0) - 13.2).abs() < 0.01);
+        assert_eq!(clamp_ground_z(f32::NAN), 25.0);
+        assert_eq!(clamp_ground_z(-999.0), -100.0);
+    }
 
     #[test]
     fn waypoints_stay_empty_below_threshold_and_cap_hop_span() {

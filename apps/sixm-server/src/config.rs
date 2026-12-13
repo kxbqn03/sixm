@@ -62,6 +62,10 @@ pub struct Config {
     weather_mode: Option<String>,
     weather_interval_mins: Option<u64>,
     weather_pool: Option<Vec<String>>,
+    welcome_msg: Option<String>,
+    announce_msg: Option<String>,
+    announce_interval_mins: Option<u64>,
+    auto_save_mins: Option<u64>,
     ambient: Option<bool>,
     first_join: Option<bool>,
     resources: Option<String>,
@@ -149,6 +153,26 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("weather_pool")
     {
         args.weather_pool = Some(pool.join(","));
+    }
+    if let Some(w) = c.welcome_msg
+        && !flag("welcome_msg")
+    {
+        args.welcome_msg = w;
+    }
+    if let Some(a) = c.announce_msg
+        && !flag("announce_msg")
+    {
+        args.announce_msg = a;
+    }
+    if let Some(m) = c.announce_interval_mins
+        && !flag("announce_interval_mins")
+    {
+        args.announce_interval_mins = m;
+    }
+    if let Some(m) = c.auto_save_mins
+        && !flag("auto_save_mins")
+    {
+        args.auto_save_mins = m;
     }
     if let Some(a) = c.ambient
         && !flag("no_ambient")

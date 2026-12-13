@@ -314,6 +314,8 @@ struct Hub {
     password: Option<String>,
     /// Whether in-game police/wanted levels are enabled across connected clients.
     police_on: bool,
+    /// Optional greeting notice sent to joining players (`{name}`, `{players}`).
+    welcome_msg: String,
     /// Each player's id, by key, for as long as the server runs: a player
     /// who comes back (a game reloaded, crashed or lost its network) gets
     /// the same id, so the others' puppets, hits and objects stay theirs.
@@ -710,6 +712,49 @@ impl Server {
         on
     }
 
+    /// Greeting notice sent to newly connected players (`{name}`, `{players}`).
+    pub fn welcome_msg(&self) -> String {
+        hub(&self.hub).welcome_msg.clone()
+    }
+
+    pub fn set_welcome_msg(&self, msg: impl Into<String>) -> String {
+        let cleaned = msg.into().trim().to_owned();
+        hub(&self.hub).welcome_msg = cleaned.clone();
+        cleaned
+    }
+
+    /// Instructs all other players to safely teleport to `target_id`'s current coordinates.
+    pub fn gather_to(&self, target_id: u32) -> Result<(String, usize), String> {
+        let (target_name, pos, others): (String, [f32; 3], Vec<u32>) = {
+            let h = hub(&self.hub);
+            let p = h
+                .peers
+                .get(&target_id)
+                .ok_or_else(|| format!("player #{target_id} is not online"))?;
+            let pos = p
+                .pos
+                .ok_or_else(|| format!("player #{} ({}) has no reported position yet", p.info.id, p.info.name))?;
+            let others = h
+                .peers
+                .keys()
+                .copied()
+                .filter(|&id| id != target_id)
+                .collect();
+            (p.info.name.clone(), pos, others)
+        };
+        let args = vec![
+            serde_json::json!(pos[0]),
+            serde_json::json!(pos[1]),
+            serde_json::json!(pos[2]),
+            serde_json::json!(target_name),
+        ];
+        let handle = self.handle();
+        for oid in &others {
+            handle.emit(Target::Player(*oid), "sixm:gather", args.clone());
+        }
+        Ok((target_name, others.len()))
+    }
+
     /// Closes player `id`'s connection with `reason`.
     pub fn kick(&self, id: u32, reason: &str) -> bool {
         self.handle().kick(id, reason)
@@ -961,6 +1006,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         bans: BTreeSet::new(),
         password: None,
         police_on: false,
+        welcome_msg: String::new(),
         ids: std::collections::HashMap::new(),
         zones: std::collections::HashMap::new(),
         peers: BTreeMap::new(),
@@ -1544,12 +1590,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), 
         old.conn.close(2u32.into(), b"the same player connected again");
     }
     let me = PlayerInfo { id, name, key };
-    log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
+    let total_players = others.len() + 1;
+    log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), total_players));
     write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources,street_session }).await?;
-    let police_on = {
+    let (police_on, welcome_msg) = {
         let h = hub(&shared);
         h.tell_zone(h.zone_of(id), id, &ServerMsg::Joined { player: me.clone() });
-        h.police_on
+        (h.police_on, h.welcome_msg.clone())
     };
     if police_on {
         send_to(
@@ -1560,6 +1607,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log) -> Result<(), 
                 args: vec![serde_json::Value::Bool(true)],
             },
         );
+    }
+    if !welcome_msg.is_empty() {
+        let text = format_welcome(&welcome_msg, &me.name, total_players);
+        send_to(&shared, id, ServerMsg::Notice { text });
     }
     let scripts = || hub(&shared).scripts.clone();
     if let Some(s) = scripts() {
@@ -1998,6 +2049,20 @@ mod object_window_tests {
         assert_eq!(parse_udp_buf_mb(Some("128")), 32);
         assert_eq!(parse_udp_buf_mb(Some("bad")), 8);
     }
+
+    #[test]
+    fn welcome_template_expands_player_and_count() {
+        assert_eq!(
+            format_welcome("欢迎 {name} 加入房间（当前 {players} 人在线）", "Alex_V6", 4),
+            "欢迎 Alex_V6 加入房间（当前 4 人在线）"
+        );
+    }
+}
+
+pub fn format_welcome(template: &str, name: &str, players: usize) -> String {
+    template
+        .replace("{name}", name)
+        .replace("{players}", &players.to_string())
 }
 
 fn parse_udp_buf_mb(raw: Option<&str>) -> usize {

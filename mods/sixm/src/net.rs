@@ -492,6 +492,18 @@ pub fn tick(m: &Mod) {
                 m.log(&msg);
             }
             if let Event::Script { name, args } = &e
+                && name == "sixm:gather"
+            {
+                let x = args.first().and_then(|v| v.as_f64()).map(|v| v as f32);
+                let y = args.get(1).and_then(|v| v.as_f64()).map(|v| v as f32);
+                let z = args.get(2).and_then(|v| v.as_f64()).map(|v| v as f32);
+                let who = args.get(3).and_then(|v| v.as_str()).unwrap_or("房主");
+                if let (Some(x), Some(y), Some(z)) = (x, y, z) {
+                    crate::tp::ask_at(x, y, z);
+                    m.notify(&format!("房主发起集结：正在安全传送至 {who}"), 4000);
+                }
+            }
+            if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"
             {
                 // The server asks for a report (a player's /bug): theirs to send, so always.

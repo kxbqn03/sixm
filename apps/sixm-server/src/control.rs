@@ -24,6 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::automation::{self, AutomationState, ROLLING_KEEP_LAST};
 use crate::weather::{WeatherController, WeatherMode};
 
 use larp_net::server::Server;
@@ -111,6 +112,7 @@ pub fn spawn(
     bind: String,
     bans: PathBuf,
     weather_ctl: Arc<Mutex<WeatherController>>,
+    auto_ctl: Arc<Mutex<AutomationState>>,
 ) {
     let token_path = bans.with_file_name(TOKEN_FILE);
     let token = match token(&token_path) {
@@ -134,16 +136,17 @@ pub fn spawn(
         loop {
             match listener.accept().await {
                 Ok((stream, from)) => {
-                    let (server, token, bans, weather_ctl) = (
+                    let (server, token, bans, weather_ctl, auto_ctl) = (
                         server.clone(),
                         token.clone(),
                         bans.clone(),
                         weather_ctl.clone(),
+                        auto_ctl.clone(),
                     );
                     if !from.ip().is_loopback() {
                         continue;
                     }
-                    tokio::spawn(handle(stream, server, token, bans, weather_ctl));
+                    tokio::spawn(handle(stream, server, token, bans, weather_ctl, auto_ctl));
                 }
                 Err(e) => {
                     eprintln!("control: {e}");
@@ -160,6 +163,7 @@ async fn handle(
     token: Arc<String>,
     bans: PathBuf,
     weather_ctl: Arc<Mutex<WeatherController>>,
+    auto_ctl: Arc<Mutex<AutomationState>>,
 ) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
@@ -171,7 +175,7 @@ async fn handle(
         if line.trim().is_empty() {
             continue;
         }
-        let (mut reply, id) = answer(&server, &token, &bans, &weather_ctl, &line);
+        let (mut reply, id) = answer(&server, &token, &bans, &weather_ctl, &auto_ctl, &line);
         if let Value::Object(map) = &mut reply {
             map.insert("id".into(), id);
         }
@@ -286,6 +290,7 @@ fn answer(
     token: &str,
     bans_path: &Path,
     weather_ctl: &Arc<Mutex<WeatherController>>,
+    auto_ctl: &Arc<Mutex<AutomationState>>,
     line: &str,
 ) -> (Value, Value) {
     let req: Value = match serde_json::from_str(line) {
@@ -298,6 +303,7 @@ fn answer(
     }
     let text = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
     let port = |k: &str| req.get(k).and_then(Value::as_u64).map(|n| n as u32);
+    let base_dir = bans_path.parent().unwrap_or(Path::new("."));
     let cmd = text("cmd");
     match cmd.as_str() {
         "status" => {
@@ -307,6 +313,10 @@ fn answer(
             let w_snap = {
                 let ctl = weather_ctl.lock().unwrap_or_else(|e| e.into_inner());
                 world_json(&server.world(), &ctl)
+            };
+            let a_snap = {
+                let au = auto_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                au.status_json(base_dir)
             };
             (
                 ok(json!({
@@ -319,6 +329,7 @@ fn answer(
                     "locked": server.password().is_some(),
                     "police": server.police_on(),
                     "world": w_snap,
+                    "automation": a_snap,
                 })),
                 id,
             )
@@ -471,14 +482,43 @@ fn answer(
                 }
             }
         }
-        "save" => match save_state(
-            server,
-            weather_ctl,
-            bans_path.parent().unwrap_or(Path::new(".")),
-        ) {
-            Ok((file, objects, players)) => (ok(json!({ "file": file.display().to_string(), "objects": objects, "players": players })), id),
+        "save" => match automation::rolling_save_snapshot(server, weather_ctl, base_dir, ROLLING_KEEP_LAST) {
+            Ok((file, objects, players)) => (
+                ok(json!({
+                    "file": file.display().to_string(),
+                    "objects": objects,
+                    "players": players,
+                    "snapshots_count": automation::count_snapshots(base_dir),
+                })),
+                id,
+            ),
             Err(e) => (err(format!("not saved: {e}")), id),
         },
+        "automation" => {
+            let welcome = req.get("welcome_msg").and_then(Value::as_str).map(str::to_owned);
+            let announce = req.get("announce_msg").and_then(Value::as_str).map(str::to_owned);
+            let ann_mins = req.get("announce_interval_mins").and_then(Value::as_u64);
+            let save_mins = req.get("auto_save_mins").and_then(Value::as_u64);
+            if let Some(ref w) = welcome {
+                server.set_welcome_msg(w);
+            }
+            let snap = {
+                let mut au = auto_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                au.update(welcome, announce, ann_mins, save_mins);
+                au.status_json(base_dir)
+            };
+            (ok(snap), id)
+        }
+        "gather" => {
+            let who = text("who");
+            match find_player(server, &who) {
+                None => (err(format!("no player `{who}` in")), id),
+                Some(p) => match server.gather_to(p.id) {
+                    Ok((target, moved)) => (ok(json!({ "target": target, "moved": moved })), id),
+                    Err(e) => (err(e), id),
+                },
+            }
+        }
         "police" => {
             let on = req.get("on").and_then(Value::as_bool).unwrap_or(false);
             server.set_police(on);

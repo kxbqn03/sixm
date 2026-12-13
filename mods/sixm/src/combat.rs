@@ -67,6 +67,7 @@ struct Combat {
     /// Police answer crimes here: `police on` stops the wanted clamp, so the
     /// game's own police come (each game's own, not the others').
     police_on: bool,
+    god_mode: bool,
     health_trace: HealthTrace,
 }
 
@@ -92,6 +93,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     ai_damage_off_at: None,
     wanted_before: None,
     police_on: false,
+    god_mode: false,
     health_trace: HealthTrace { previous: None, last_logged: None },
 });
 
@@ -107,6 +109,48 @@ pub fn dead() -> bool {
 /// Whether the game's own police answer crimes here (`police on`).
 pub fn police_on() -> bool {
     combat().police_on
+}
+
+pub fn god_mode() -> bool {
+    combat().god_mode
+}
+
+pub fn set_god_mode(m: &Mod, on: bool) -> Result<bool, String> {
+    if crate::story::active(m) {
+        return Err("故事模式下已禁用联机无敌开关".into());
+    }
+    combat().god_mode = on;
+    if let Some(player) = game::player_ped(m) {
+        world::set_invincible(m, player, on);
+        if let Some(car) = world::vehicle_of(m, player)
+            && world::seat_of(m, player, car) == Some(-1)
+        {
+            world::set_invincible(m, car, on);
+        }
+    }
+    Ok(on)
+}
+
+pub fn heal_self(m: &Mod) -> Result<String, String> {
+    let ped = game::player_ped(m).ok_or("当前无法获取玩家角色")?;
+    let max_hp = world::max_health(m, ped).filter(|&h| h > 0).unwrap_or(200);
+    world::set_health(m, ped, max_hp);
+    world::clear_damage(m, ped);
+    Ok(format!("已恢复满血 ({max_hp}) 并清除伤痕"))
+}
+
+pub fn fix_my_vehicle(m: &Mod) -> Result<String, String> {
+    let ped = game::player_ped(m).ok_or("当前无法获取玩家角色")?;
+    let car = world::vehicle_of(m, ped).ok_or("请先坐进或驾驶一台载具")?;
+    world::fix_and_clean_vehicle(m, car);
+    crate::drive::release_for_driver(m, car);
+    Ok("已修复清洗当前载具、扶正着地并解锁引擎".into())
+}
+
+pub fn clear_my_wanted(m: &Mod) -> Result<String, String> {
+    let ped = game::player_ped(m).ok_or("当前无法获取玩家角色")?;
+    world::clear_wanted(m, ped);
+    Ok("已一键消除当前通缉星级".into())
 }
 
 /// `police on|off`: whether the game's own police answer crimes here (on) or
@@ -142,6 +186,7 @@ pub fn reset() {
     c.last_hit = None;
     c.swing_edge = SwingEdge::default();
     c.ai_damage_off_at = None;
+    c.god_mode = false;
     c.health_trace = HealthTrace::default();
 }
 
@@ -154,11 +199,16 @@ pub fn disconnected(m: &Mod) {
     }
     if let Some(player) = game::player_ped(m) {
         world::puppets_can_hurt(m, player, true);
+        world::set_invincible(m, player, false);
+        if let Some(car) = world::vehicle_of(m, player) {
+            world::set_invincible(m, car, false);
+        }
     }
     {
         let mut c = combat();
         c.ai_damage_off_at = None;
         c.weather_freeze_at = None;
+        c.god_mode = false;
     }
     world::set_weather_smooth(m, 0, 0.0);
 }
@@ -474,6 +524,14 @@ fn apply_world(m: &Mod, view: &View) {
             // Set again each time: a respawn gives a new player ped.
             if let Some(player) = game::player_ped(m) {
                 world::puppets_can_hurt(m, player, false);
+                if combat().god_mode {
+                    world::set_invincible(m, player, true);
+                    if let Some(car) = world::vehicle_of(m, player)
+                        && world::seat_of(m, player, car) == Some(-1)
+                    {
+                        world::set_invincible(m, car, true);
+                    }
+                }
             }
         }
     }
