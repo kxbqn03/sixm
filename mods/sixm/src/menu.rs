@@ -1269,11 +1269,11 @@ pub fn tick(m: &Mod) {
         let menu_key = keys::of(m, keys::Action::Menu);
         let console_key = keys::of(m, keys::Action::Console);
         let insert_unbound = menu_key != vk::INSERT && console_key != vk::INSERT;
-        let end_unbound = menu_key != vk::END && console_key != vk::END;
+        let home_unbound = menu_key != vk::HOME && console_key != vk::HOME;
         let insert_pressed = insert_unbound && m.key_pressed(vk::INSERT);
         let menu_pressed = keys::pressed(m, keys::Action::Menu)
             && (!with(|s| s.rebinds) || !crate::directory::ready());
-        let end_pressed = menu_pressed || (end_unbound && connected && m.key_pressed(vk::END));
+        let home_pressed = menu_pressed || (home_unbound && connected && m.key_pressed(vk::HOME));
 
         if insert_pressed {
             if is_open() && !with(|s| s.room_menu || s.rebinds) {
@@ -1282,7 +1282,7 @@ pub fn tick(m: &Mod) {
                 crate::who::close(m);
                 open_browser_from_who(m);
             }
-        } else if end_pressed {
+        } else if home_pressed {
             if connected {
                 if !is_open() {
                     if !with(|s| s.classic) && !m.data_dir().join("no-nui-browser.txt").exists() {

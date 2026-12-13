@@ -42,6 +42,9 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("roster/ui/roster.css", include_str!("../resources/roster/ui/roster.css")),
     ("roster/ui/roster.js", include_str!("../resources/roster/ui/roster.js")),
     ("roster/ui/coast.svg", include_str!("../resources/roster/ui/coast.svg")),
+    ("playerlist/resource.toml", include_str!("../resources/playerlist/resource.toml")),
+    ("playerlist/server.luau", include_str!("../resources/playerlist/server.luau")),
+    ("playerlist/client.luau", include_str!("../resources/playerlist/client.luau")),
     ("README.md", include_str!("../resources/README.md")),
 ];
 

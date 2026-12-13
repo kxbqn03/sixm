@@ -39,8 +39,8 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
         "menu",
-        "房间面板（开关列表）",
-        vk::END,
+        "房间控制中心（工具/地标）",
+        vk::HOME,
         pad::RIGHT_SHOULDER | pad::UP,
     ),
     (Console, "console", "控制台", vk::F8, 0),
@@ -286,7 +286,11 @@ fn load_profile(dir: &Path) -> Profile {
             let Some(a) = index(id.trim()).filter(|a| matches!(a, Menu | Console | Ride)) else {
                 continue;
             };
-            let Some(key) = code(value) else { continue };
+            let Some(mut key) = code(value) else { continue };
+            // END 留给服务端 playerlist 玩家雷达与延迟浮条，旧版 menu=END 自动迁移至 HOME。
+            if a == Menu && key == vk::END {
+                key = vk::HOME;
+            }
             let mut trial = p;
             trial[a as usize].key = key;
             if validate(&trial).is_ok() {
@@ -519,5 +523,16 @@ mod tests {
         assert!(!pad_matches(combo, pad::DOWN));
         assert!(!pad_matches(combo, pad::RIGHT_SHOULDER | pad::DOWN));
         assert!(!pad_ok(pad::UP | pad::LEFT));
+    }
+
+    #[test]
+    fn legacy_keys_txt_end_migrates_to_home_for_playerlist() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("keys.txt"), "menu=END\nconsole=F8\nride=K\n").unwrap();
+        let p = load_profile(dir.path());
+        assert_eq!(defaults()[Menu as usize].key, vk::HOME);
+        assert_eq!(p[Menu as usize].key, vk::HOME);
+        assert_eq!(p[Console as usize].key, vk::F8);
+        assert_eq!(p[Ride as usize].key, b'K' as u32);
     }
 }

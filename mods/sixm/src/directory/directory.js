@@ -553,7 +553,7 @@ $('character').addEventListener('keydown', e => {
 window.addEventListener('keydown', e => {
   if (e.repeat || shell.current() === 'rebinds') return;
   if (shell.current() === 'room' && ui.room) {
-    if (e.key === 'Escape' || e.key.toUpperCase() === (ui.room.closeKey || 'END').toUpperCase() || e.key === 'End') {
+    if (e.key === 'Escape' || e.key.toUpperCase() === (ui.room.closeKey || 'HOME').toUpperCase() || e.key === 'Home') {
       e.preventDefault(); void action('close'); return;
     }
     if (e.key === 'Insert') {
@@ -581,7 +581,7 @@ window.addEventListener('keydown', e => {
   if (!ui.model) return;
   if (e.key === 'Escape') { e.preventDefault(); back(); return; }
   if (e.key === 'Insert' && !SixMMenu.editable(e.target)) { e.preventDefault(); void action('close'); return; }
-  if ((e.key.toUpperCase() === (ui.model.closeKey || 'END').toUpperCase() || e.key === 'End') && !SixMMenu.editable(e.target)) {
+  if ((e.key.toUpperCase() === (ui.model.closeKey || 'HOME').toUpperCase() || e.key === 'Home') && !SixMMenu.editable(e.target)) {
     e.preventDefault();
     void action(ui.model.connected ? 'open-room' : 'close');
     return;
