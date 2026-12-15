@@ -61,8 +61,10 @@
 
 use std::time::{Duration, Instant};
 
+mod automation;
 mod bundled;
 mod config;
+mod control;
 mod fight_rig;
 mod host_check;
 mod links;
@@ -166,8 +168,48 @@ struct Args {
     /// A player's public key (hex) that may run restricted commands; repeatable.
     #[arg(long)]
     admin: Vec<String>,
+    /// Local TCP JSON control channel bind address (e.g. 127.0.0.1:30121).
+    #[arg(long)]
+    control: Option<String>,
+    /// Optional password required to join this server.
+    #[arg(long)]
+    password: Option<String>,
+    /// Enable in-game police/wanted levels across connected clients.
+    #[arg(long)]
+    police: bool,
+    /// Weather mode: `native` (each game's own), `random` (timed cycle), or `fixed`.
+    #[arg(long)]
+    weather_mode: Option<String>,
+    /// Interval in minutes between automatic weather rolls in `random` mode.
+    #[arg(long)]
+    weather_interval_mins: Option<u64>,
+    /// Comma-separated weather names allowed during `random` mode.
+    #[arg(long)]
+    weather_pool: Option<String>,
+    /// Welcome notice sent to players on join (`{name}`, `{players}`).
+    #[arg(long, default_value = "")]
+    welcome_msg: String,
+    /// Periodic announcement broadcast to all connected players.
+    #[arg(long, default_value = "")]
+    announce_msg: String,
+    /// Interval in minutes for periodic announcements (0 disables).
+    #[arg(long, default_value_t = 0)]
+    announce_interval_mins: u64,
+    /// Interval in minutes for automatic rolling world snapshots (0 disables).
+    #[arg(long, default_value_t = 0)]
+    auto_save_mins: u64,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+struct ServeExtra {
+    control: Option<String>,
+    password: Option<String>,
+    police: bool,
+    welcome_msg: String,
+    announce_msg: String,
+    announce_interval_mins: u64,
+    auto_save_mins: u64,
 }
 
 impl Args {
@@ -382,15 +424,28 @@ fn main() {
             if let Err(e) = set_time(&mut world, &args.time) {
                 return stop(format!("--time: {e}"));
             }
-            // One weather for everyone: the cycle unless one is named
-            // (`none`: each game's own).
-            match args.weather.as_deref().map(str::trim) {
-                None | Some("cycle") => world.weather = joaat(weather::start()),
-                Some(w) => match weather_hash(w) {
-                    Ok(h) => world.weather = h,
-                    Err(e) => return stop(format!("--weather: {e}")),
+            let w_mode = match args.weather_mode.as_deref() {
+                None => None,
+                Some(m) => match weather::WeatherMode::parse(m) {
+                    Ok(v) => Some(v),
+                    Err(e) => return stop(format!("--weather-mode: {e}")),
                 },
-            }
+            };
+            let w_pool = args.weather_pool.as_deref().map(|s| {
+                s.split(',')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+            });
+            world.weather = match weather::configure_init(
+                w_mode,
+                args.weather.as_deref(),
+                args.weather_interval_mins,
+                w_pool,
+            ) {
+                Ok(h) => h,
+                Err(e) => return stop(format!("--weather: {e}")),
+            };
             let initial_weather = world.weather;
             weather::change(&mut world, initial_weather, true);
             let to = match listing_of(&args) {
@@ -426,7 +481,16 @@ fn main() {
                 Ok(f) => f,
                 Err(e) => return stop(e),
             };
-            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, args.held, character_names, rules, fluxer) {
+            let extra = ServeExtra {
+                control: args.control,
+                password: args.password,
+                police: args.police,
+                welcome_msg: args.welcome_msg,
+                announce_msg: args.announce_msg,
+                announce_interval_mins: args.announce_interval_mins,
+                auto_save_mins: args.auto_save_mins,
+            };
+            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, args.held, character_names, rules, fluxer, extra) {
                 restart::relaunch(next, |line| println!("{} {line}", stamp()));
             }
         }
@@ -638,12 +702,25 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             let (w, _) = weather::cycle(&server.handle());
             format!("{}; {}", show(&w), weather::report())
         }
+        "weather" if rest == "next" || rest == "random" => {
+            let (name, w) = weather::roll_now(&server.handle());
+            format!("{name}: {}; {}", show(&w), weather::report())
+        }
         "weather" => match weather_hash(rest.strip_prefix("instant ").unwrap_or(rest)) {
             Ok(h) => {
                 let (w, queued) = weather::set(&server.handle(), h, rest.starts_with("instant "));
                 if queued { format!("{}; {h:08x} queued after current blend", show(&w)) } else { show(&w) }
             }
             Err(e) => e,
+        },
+        "police" => match rest {
+            "" => if server.handle().police() { "police on".into() } else { "police off".into() },
+            "on" | "off" => {
+                let on = rest == "on";
+                server.handle().set_police(on);
+                if on { "police on".into() } else { "police off".into() }
+            }
+            _ => "police [on|off]".into(),
         },
         "traffic" | "people" => match rest.parse::<larp_net::proto::Density>() {
             Ok(value) => show(&server.set_world(|w| {
@@ -673,7 +750,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "check | rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | traffic <0..1> | people <0..1> | players | objects | remove <id> | \
+        "help" => "check | rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather [cycle|next] | police [on|off] | ambient on|off | traffic <0..1> | people <0..1> | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -781,6 +858,18 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
     })
 }
 
+fn server_worker_threads() -> usize {
+    if let Ok(raw) = std::env::var("SIXM_THREADS")
+        && let Ok(n) = raw.trim().parse::<usize>()
+    {
+        return n.clamp(1, 32);
+    }
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .clamp(2, 16)
+}
+
 fn serve(
     bind: String,
     max_players: usize,
@@ -795,11 +884,19 @@ fn serve(
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
     fluxer: larp_net::server::FluxerOptions,
+    extra: ServeExtra,
 ) -> Option<restart::Prepared> {
     // A new build that ended before it had started last time gives way.
     restart::starting();
-    let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    let threads = server_worker_threads();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
+        .thread_name("sixm-srv")
+        .enable_all()
+        .build()
+        .expect("a Tokio runtime");
     rt.block_on(async move {
+        println!("{} tokio runtime ready ({threads} worker threads)", stamp());
         let bind = match larp_net::client::resolve(&bind) {
             Ok(b) => b,
             Err(e) => {
@@ -814,9 +911,26 @@ fn serve(
         // A test rig on one PC ([`larp_net::meet::Ways::usual`]): act as if
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
+        let bans_path = admins.file.with_file_name("bans.json");
+        let base_dir = bans_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
         let mut server = loop {
-            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
-            match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
+            let options = ServerOptions {
+                bind: at,
+                max_players,
+                builds,
+                world,
+                cert: Some(cert.clone()),
+                character_names: character_names.clone(),
+                introduce: introducer.clone(),
+                behind_router: test,
+                held,
+                fluxer: Some(fluxer.clone()),
+                password: extra.password.clone(),
+                police: extra.police,
+                welcome_msg: extra.welcome_msg.clone(),
+                ..ServerOptions::default()
+            };
+            match start_with_rules(options, Some(bans_path.clone()), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
                 Err(e) => {
@@ -885,10 +999,29 @@ fn serve(
             println!("{} games in your home won't see it by themselves (too many servers on this PC)", stamp());
         }
         let mut near_beat = tokio::time::interval(Duration::from_secs(3));
+        let auto_ctl = std::sync::Arc::new(std::sync::Mutex::new(automation::AutomationState::new(
+            extra.welcome_msg,
+            extra.announce_msg,
+            extra.announce_interval_mins,
+            extra.auto_save_mins,
+        )));
+        let snapshot_on_exit = extra.auto_save_mins > 0 || extra.control.is_some();
+        if let Some(ctrl_bind) = extra.control {
+            control::spawn(
+                control::ControlTarget {
+                    handle: server.handle(),
+                    addr: server.addr,
+                    fingerprint: server.fingerprint.clone(),
+                },
+                ctrl_bind,
+                bans_path.clone(),
+                auto_ctl.clone(),
+            );
+        }
         // On the list: a heartbeat now and every 30 s (a request of its own,
         // off the server's threads).
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
-        let mut weather_beat = tokio::time::interval(Duration::from_secs(15));
+        let mut weather_beat = tokio::time::interval(Duration::from_secs(1));
         let mut console = true;
         // Typed lines, read on a thread of their own (stdin blocks).
         let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -964,6 +1097,23 @@ fn serve(
                 _ = weather_beat.tick() => {
                     if let Some((name, w)) = weather::beat(&server.handle()) {
                         println!("{} weather now {name}: {}", stamp(), show(&w));
+                    }
+                    let (announce, auto_save) = {
+                        let mut au = auto_ctl.lock().unwrap_or_else(|e| e.into_inner());
+                        (au.tick_announce(), au.tick_auto_save())
+                    };
+                    if let Some(msg) = announce {
+                        let told = server.handle().broadcast_notice(&msg);
+                        println!("{} announce ({told} players): {msg}", stamp());
+                    }
+                    if auto_save
+                        && let Ok((_, objs, players)) = automation::rolling_save_snapshot(
+                            &server.handle(),
+                            &base_dir,
+                            automation::ROLLING_KEEP_LAST,
+                        )
+                    {
+                        println!("{} auto-saved world snapshot ({players} players, {objs} objects)", stamp());
                     }
                 }
                 _ = beats.tick(), if reach.on_list() && !reach.waiting() => {
@@ -1093,6 +1243,13 @@ fn serve(
             }
         }
         println!("{} stopping; {} players were in", stamp(), server.players().len());
+        if snapshot_on_exit {
+            let _ = automation::rolling_save_snapshot(
+                &server.handle(),
+                &base_dir,
+                automation::ROLLING_KEEP_LAST,
+            );
+        }
         // A closed window leaves a few seconds: the players and what is stored
         // come first, the router meanwhile, the list last.
         let on_list = reach.on_list();

@@ -449,6 +449,13 @@ impl Client {
         Self::connect_build(addr, name, identity, fingerprint, None)
     }
 
+    /// As [`Client::connect_pinned`], also supplying an optional room password.
+    pub fn connect_with_password(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, password: Option<&str>) -> Result<Client, Error> {
+        let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
+        let pw = password.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, held, false, pw), Ways::usual())
+    }
+
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.
     pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
         Self::connect_listed(addr, name, identity, fingerprint, build, false)
@@ -458,13 +465,13 @@ impl Client {
     pub fn connect_listed(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, share: bool) -> Result<Client, Error> {
         let share = share && fingerprint.is_some_and(|f| !f.trim().is_empty());
         let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held, share), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held, share, None), Ways::usual())
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false, false), ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false, false, None), ways)
     }
 
     #[cfg(test)]
@@ -474,12 +481,12 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false, false), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false, false, None), Ways::usual())
     }
 
     /// A bot always asks for held items; the server decides.
     pub fn connect_bot(addr:&str,name:&str,identity:Identity)->Result<Client,Error> {
-        Self::connect_by(addr,name,identity,None,(Some(true),true,Some(crate::BUILD),true,false),Ways::usual())
+        Self::connect_by(addr,name,identity,None,(Some(true),true,Some(crate::BUILD),true,false,None),Ways::usual())
     }
 
     pub fn thing(&self, action:crate::proto::ThingAction) {
@@ -488,7 +495,7 @@ impl Client {
         }
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool, bool), ways: Ways) -> Result<Client, Error> {
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool, bool, Option<String>), ways: Ways) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -730,6 +737,9 @@ async fn reach(endpoint: &quinn::Endpoint, socket: &Arc<Shared>, to: Option<Sock
     };
     let led = async {
         let Some(named) = named else { return Err(None) };
+        if !ways.test && to.is_some_and(|t| t.ip().is_loopback() || crate::nearby::is_private(t.ip())) {
+            return Err(None);
+        }
         if to.is_some() {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
@@ -772,7 +782,7 @@ async fn run(
     name: String,
     identity: Identity,
     pin: Option<String>,
-    (outfits, street, build, offer_things, share): (Option<bool>, bool, Option<u32>, bool, bool),
+    (outfits, street, build, offer_things, share, password): (Option<bool>, bool, Option<u32>, bool, bool, Option<String>),
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
@@ -819,7 +829,7 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer(), fluxer: None }).await?;
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer(), fluxer: None, password }).await?;
     let (nonce, required) = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Challenge { nonce, fluxer_required }) => (nonce, fluxer_required),
         Some(ServerMsg::Refused { reason }) => {

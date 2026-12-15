@@ -34,6 +34,120 @@ const HOLD_MAX: u64 = 20;
 static ON: AtomicBool = AtomicBool::new(false);
 /// The weather now and when it changes next.
 static NOW: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+/// Mode, optional fixed interval override (secs), and optional pool filter.
+static CFG: Mutex<WeatherConfig> = Mutex::new(WeatherConfig::new());
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeatherMode {
+    Native,
+    Random,
+    Fixed,
+}
+
+impl WeatherMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "native" | "none" | "game" | "local" => Ok(Self::Native),
+            "random" | "cycle" | "auto" | "dynamic" => Ok(Self::Random),
+            "fixed" | "manual" | "lock" => Ok(Self::Fixed),
+            other => Err(format!("unknown weather mode `{other}` (use native, random, or fixed)")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Random => "random",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
+struct WeatherConfig {
+    mode: WeatherMode,
+    interval_secs: Option<u64>,
+    pool: Vec<&'static str>,
+}
+
+impl WeatherConfig {
+    const fn new() -> Self {
+        Self {
+            mode: WeatherMode::Random,
+            interval_secs: None,
+            pool: Vec::new(),
+        }
+    }
+
+    fn hold_duration(&self, r: u64) -> Duration {
+        match self.interval_secs {
+            Some(secs) => Duration::from_secs(secs),
+            None => hold(r),
+        }
+    }
+
+    fn pick_initial(&self, r: u64) -> &'static str {
+        if self.pool.is_empty() {
+            pick(START, r)
+        } else {
+            pick(&self.pool, r)
+        }
+    }
+
+    fn pick_next(&self, current: &str, r: u64) -> &'static str {
+        if self.pool.is_empty() {
+            return next(current, r);
+        }
+        let step_targets = STEPS.iter().find(|(w, _)| *w == current).map_or(START, |(_, to)| *to);
+        let filtered_steps: Vec<&'static str> = step_targets
+            .iter()
+            .copied()
+            .filter(|cand| *cand != current && self.pool.contains(cand))
+            .collect();
+        if !filtered_steps.is_empty() {
+            return pick(&filtered_steps, r);
+        }
+        let others: Vec<&'static str> = self
+            .pool
+            .iter()
+            .copied()
+            .filter(|cand| *cand != current)
+            .collect();
+        if !others.is_empty() {
+            pick(&others, r)
+        } else {
+            self.pool[0]
+        }
+    }
+}
+
+/// Maps FiveM/GTA/SixM weather aliases to the game weathers validated in `STEPS`.
+pub fn normalize_name(raw: &str) -> Option<&'static str> {
+    let low = raw.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "extrasunny" | "sunny" => Some("sunny"),
+        "clear" => Some("clear"),
+        "clouds" => Some("clouds"),
+        "overcast" => Some("overcast"),
+        "fog" | "foggy" | "smog" => Some("fog"),
+        "drizzle" | "clearing" => Some("drizzle"),
+        "rain" => Some("rain"),
+        "thunder" | "thunderstorm" => Some("thunder"),
+        "hurricane" => Some("hurricane"),
+        _ => None,
+    }
+}
+
+fn sanitize_pool(items: Vec<String>) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(canon) = normalize_name(&item)
+            && !out.contains(&canon)
+        {
+            out.push(canon);
+        }
+    }
+    out
+}
 
 /// Two endpoint selectors cannot express a third weather interrupting a live blend.
 static PENDING: Mutex<Option<u32>> = Mutex::new(None);
@@ -110,19 +224,24 @@ fn next(now: &str, r: u64) -> &'static str {
 pub fn start() -> &'static str {
     ON.store(true, Ordering::Relaxed);
     let r = random();
-    let first = pick(START, r);
-    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((first, Instant::now() + hold(r >> 8)));
+    let (first, dur) = {
+        let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.mode = WeatherMode::Random;
+        (cfg.pick_initial(r), cfg.hold_duration(r >> 8))
+    };
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((first, Instant::now() + dur));
     first
 }
 
-fn stop() {
+fn stop(mode: WeatherMode) {
     ON.store(false, Ordering::Relaxed);
+    CFG.lock().unwrap_or_else(|e| e.into_inner()).mode = mode;
 }
 
 /// Sets one weather for good. `true`: it waits for the running change to end.
 pub fn set(server: &Handle, to: u32, instant: bool) -> (World, bool) {
     let _one = deciding();
-    stop();
+    stop(if to == 0 { WeatherMode::Native } else { WeatherMode::Fixed });
     let mut queued = false;
     let w = server.set_world(|w| queued = request(w, to, instant));
     (w, queued)
@@ -152,6 +271,173 @@ pub fn beat(server: &Handle) -> Option<(&'static str, World)> {
     Some((name, server.set_world(|w| { request(w, crate::joaat(name), false); })))
 }
 
+/// Immediately rolls to another weather in random/cycle mode.
+pub fn roll_now(server: &Handle) -> (&'static str, World) {
+    let _one = deciding();
+    roll_inner(server)
+}
+
+fn roll_inner(server: &Handle) -> (&'static str, World) {
+    ON.store(true, Ordering::Relaxed);
+    let r = random();
+    let (to, dur) = {
+        let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.mode = WeatherMode::Random;
+        let current = NOW
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|(w, _)| w)
+            .unwrap_or("sunny");
+        (cfg.pick_next(current, r), cfg.hold_duration(r >> 8))
+    };
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, Instant::now() + dur));
+    let w = server.set_world(|w| {
+        request(w, crate::joaat(to), false);
+    });
+    (to, w)
+}
+
+/// Initial weather configuration from CLI/`server.toml` before serving starts.
+pub fn configure_init(
+    mode: Option<WeatherMode>,
+    weather_arg: Option<&str>,
+    interval_mins: Option<u64>,
+    pool: Option<Vec<String>>,
+) -> Result<u32, String> {
+    {
+        let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = interval_mins {
+            cfg.interval_secs = Some(m.clamp(1, 120) * 60);
+        }
+        if let Some(items) = pool {
+            cfg.pool = sanitize_pool(items);
+        }
+    }
+    let resolved_mode = match (mode, weather_arg.map(str::trim).filter(|s| !s.is_empty())) {
+        (Some(m), _) => m,
+        (None, Some("cycle")) | (None, None) => WeatherMode::Random,
+        (None, Some(w)) if w.eq_ignore_ascii_case("none") => WeatherMode::Native,
+        (None, Some(_)) => WeatherMode::Fixed,
+    };
+    match resolved_mode {
+        WeatherMode::Native => {
+            stop(WeatherMode::Native);
+            Ok(0)
+        }
+        WeatherMode::Random => Ok(crate::joaat(start())),
+        WeatherMode::Fixed => {
+            stop(WeatherMode::Fixed);
+            let w_str = weather_arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("sunny");
+            if let Some(canon) = normalize_name(w_str) {
+                Ok(crate::joaat(canon))
+            } else {
+                crate::weather_hash(w_str)
+            }
+        }
+    }
+}
+
+/// Dynamically reconfigures weather mode, fixed weather, interval, or pool at runtime.
+pub fn configure(
+    server: &Handle,
+    mode: Option<WeatherMode>,
+    weather_arg: Option<&str>,
+    interval_mins: Option<u64>,
+    pool: Option<Vec<String>>,
+    roll: bool,
+) -> Result<World, String> {
+    let _one = deciding();
+    let target_mode = {
+        let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = interval_mins {
+            cfg.interval_secs = Some(m.clamp(1, 120) * 60);
+        }
+        if let Some(items) = pool {
+            cfg.pool = sanitize_pool(items);
+        }
+        if let Some(m) = mode {
+            cfg.mode = m;
+        } else if let Some(w) = weather_arg.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.mode = if w.eq_ignore_ascii_case("none") {
+                WeatherMode::Native
+            } else if w.eq_ignore_ascii_case("cycle") {
+                WeatherMode::Random
+            } else {
+                WeatherMode::Fixed
+            };
+        }
+        cfg.mode
+    };
+    match target_mode {
+        WeatherMode::Native => {
+            stop(WeatherMode::Native);
+            Ok(server.set_world(|w| {
+                request(w, 0, false);
+            }))
+        }
+        WeatherMode::Fixed => {
+            stop(WeatherMode::Fixed);
+            let raw = weather_arg
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("sunny");
+            let hash = if let Some(canon) = normalize_name(raw) {
+                crate::joaat(canon)
+            } else {
+                crate::weather_hash(raw)?
+            };
+            Ok(server.set_world(|w| {
+                request(w, hash, false);
+            }))
+        }
+        WeatherMode::Random => {
+            if roll || !cycling() {
+                return Ok(roll_inner(server).1);
+            }
+            if interval_mins.is_some() {
+                let dur = CFG.lock().unwrap_or_else(|e| e.into_inner()).hold_duration(random() >> 8);
+                let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((cur, until)) = &mut *now {
+                    let candidate = Instant::now() + dur;
+                    if *until > candidate {
+                        *until = candidate;
+                    }
+                    let _ = cur;
+                }
+            }
+            Ok(server.world())
+        }
+    }
+}
+
+/// JSON summary for `SixM-Pro-Server` (`name`, `mode`, `interval_mins`, `next_in_secs`, `pool`).
+pub fn status_json(current_hash: u32) -> serde_json::Value {
+    let cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
+    let next_in_secs = if ON.load(Ordering::Relaxed) && cfg.mode == WeatherMode::Random {
+        NOW.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(0, |(_, until)| until.saturating_duration_since(Instant::now()).as_secs())
+    } else {
+        0
+    };
+    let interval_mins = cfg.interval_secs.map_or(15, |s| (s / 60).max(1));
+    let name = name_of(current_hash)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("0x{current_hash:08x}"));
+    let pool: Vec<&str> = if cfg.pool.is_empty() {
+        STEPS.iter().map(|(w, _)| *w).collect()
+    } else {
+        cfg.pool.clone()
+    };
+    serde_json::json!({
+        "name": name,
+        "mode": cfg.mode.as_str(),
+        "interval_mins": interval_mins,
+        "next_in_secs": next_in_secs,
+        "pool": pool,
+    })
+}
+
 /// The weather to change to, when it is time.
 fn due() -> Option<&'static str> {
     if !ON.load(Ordering::Relaxed) {
@@ -163,8 +449,11 @@ fn due() -> Option<&'static str> {
         return None;
     }
     let r = random();
-    let to = next(current, r);
-    *now = Some((to, Instant::now() + hold(r >> 8)));
+    let (to, dur) = {
+        let cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
+        (cfg.pick_next(current, r), cfg.hold_duration(r >> 8))
+    };
+    *now = Some((to, Instant::now() + dur));
     (to != current).then_some(to)
 }
 
@@ -255,6 +544,40 @@ mod tests {
         listed.sort_unstable();
         assert_eq!(listed, known);
         assert_eq!(words[1], ["now"]);
+    }
+
+    #[test]
+    fn weather_mode_aliases_and_pool_filtering_work() {
+        assert_eq!(WeatherMode::parse("random").unwrap(), WeatherMode::Random);
+        assert_eq!(WeatherMode::parse("cycle").unwrap(), WeatherMode::Random);
+        assert_eq!(WeatherMode::parse("fixed").unwrap(), WeatherMode::Fixed);
+        assert_eq!(WeatherMode::parse("native").unwrap(), WeatherMode::Native);
+        assert!(WeatherMode::parse("invalid").is_err());
+
+        let pool = sanitize_pool(vec![
+            "extrasunny".into(),
+            "foggy".into(),
+            "smog".into(),
+            "clearing".into(),
+            "rain".into(),
+        ]);
+        assert_eq!(pool, vec!["sunny", "fog", "drizzle", "rain"]);
+
+        let cfg = WeatherConfig {
+            mode: WeatherMode::Random,
+            interval_secs: Some(600),
+            pool,
+        };
+        for r in 0..25 {
+            let picked = cfg.pick_next("sunny", r);
+            assert_ne!(picked, "sunny");
+            assert!(cfg.pool.contains(&picked));
+        }
+
+        let snap = status_json(crate::joaat("clear"));
+        assert_eq!(snap["name"], "clear");
+        assert!(snap["mode"].is_string());
+        assert!(snap["pool"].is_array());
     }
 }
 

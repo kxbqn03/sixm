@@ -22,8 +22,8 @@ fn provider() -> Arc<CryptoProvider> {
 fn transport() -> quinn::TransportConfig {
     let mut t = quinn::TransportConfig::default();
     t.keep_alive_interval(Some(std::time::Duration::from_secs(2)));
-    t.max_idle_timeout(Some(std::time::Duration::from_secs(15).try_into().expect("15 s is a valid idle time")));
-    t.datagram_receive_buffer_size(Some(1 << 20));
+    t.max_idle_timeout(Some(std::time::Duration::from_secs(45).try_into().expect("45 s is a valid idle time")));
+    t.datagram_receive_buffer_size(Some(4 << 20));
     t.datagram_send_buffer_size(crate::outbox::QUIC_HOLDS);
     t.congestion_controller_factory(Arc::new(crate::line::Lines::default()));
     t

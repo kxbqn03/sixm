@@ -678,6 +678,9 @@ pub enum ClientMsg {
         /// Only read from pre-release games. New clients wait for Challenge.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fluxer: Option<crate::fluxer::Pass>,
+        /// Optional room password (SixM Pro private rooms).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
     },
     /// The server's challenge signed with the key (hex).
     Proof {
@@ -1513,7 +1516,7 @@ mod tests {
         let pass = crate::fluxer::Pass::issue(&issuer, account, &"f".repeat(64), u64::MAX / 2);
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1), things: None, fluxer: Some(pass),
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1), things: None, fluxer: Some(pass), password: None,
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
         assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096, "{} bytes", bytes.len());

@@ -94,6 +94,12 @@ pub struct ServerOptions {
     /// Fluxer passes: whose are taken, whether one is needed
     /// ([`crate::fluxer`]). `None`, no word of Fluxer.
     pub fluxer: Option<FluxerOptions>,
+    /// Optional password required in [`ClientMsg::Hello`] to join.
+    pub password: Option<String>,
+    /// Whether in-game police/wanted levels are enabled across connected clients.
+    pub police: bool,
+    /// Optional greeting notice sent to joining players (`{name}`, `{players}`).
+    pub welcome_msg: String,
 }
 
 /// How a server takes Fluxer passes. The server list's are always taken.
@@ -166,7 +172,22 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, fluxer: None }
+        ServerOptions {
+            bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)),
+            max_players: 64,
+            builds: BuildPolicy::default(),
+            world: World::default(),
+            cert: None,
+            event_limit: Some(Limit::default()),
+            character_names: None,
+            introduce: None,
+            behind_router: false,
+            held: false,
+            fluxer: None,
+            password: None,
+            police: false,
+            welcome_msg: String::new(),
+        }
     }
 }
 
@@ -200,7 +221,7 @@ pub const HANDOVER_NEAR: f32 = 100.0;
 /// A player asking for an object gets it within this distance (m) of it.
 pub const TAKE_WITHIN: f32 = 15.0;
 /// How often the world is sent again, so clocks don't drift apart.
-const WORLD_EVERY: Duration = Duration::from_secs(60);
+const WORLD_EVERY: Duration = Duration::from_secs(20);
 /// Why a client that said goodbye went, for the log: the game's exit code says
 /// whether it was closed or crashed.
 fn goodbye(code: Option<u32>) -> String {
@@ -433,6 +454,10 @@ struct Hub {
     object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
     own_peds: bool,
+    max_players: usize,
+    password: Option<String>,
+    police: bool,
+    welcome_msg: String,
     next_id: u32,
     /// Each player's id, by key, for as long as the server runs: a player
     /// who comes back (a game reloaded, crashed or lost its network) gets
@@ -1290,6 +1315,221 @@ impl Handle {
     pub fn resources(&self) -> Vec<ResourceRef> {
         hub(&self.hub).resources.values().map(Bundle::reference).collect()
     }
+
+    /// Current player limit.
+    pub fn max_players(&self) -> usize {
+        hub(&self.hub).max_players
+    }
+
+    /// Updates player limit dynamically; returns the applied limit.
+    pub fn set_max_players(&self, n: usize) -> usize {
+        let applied = n.max(1);
+        hub(&self.hub).max_players = applied;
+        applied
+    }
+
+    /// Whether joining requires a password.
+    pub fn has_password(&self) -> bool {
+        hub(&self.hub).password.is_some()
+    }
+
+    /// Sets or clears the server join password; returns whether locked.
+    pub fn set_password(&self, password: Option<&str>) -> bool {
+        let cleaned = password
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "none")
+            .map(str::to_owned);
+        let locked = cleaned.is_some();
+        hub(&self.hub).password = cleaned;
+        locked
+    }
+
+    /// Whether in-game police/wanted levels are enabled across connected clients.
+    pub fn police(&self) -> bool {
+        hub(&self.hub).police
+    }
+
+    /// Enables or disables wanted levels for all connected clients and future joiners.
+    pub fn set_police(&self, on: bool) -> bool {
+        hub(&self.hub).police = on;
+        self.emit(Target::All, "sixm:police", vec![serde_json::Value::Bool(on)]);
+        on
+    }
+
+    /// Greeting notice sent to newly connected players (`{name}`, `{players}`).
+    pub fn welcome_msg(&self) -> String {
+        hub(&self.hub).welcome_msg.clone()
+    }
+
+    /// Updates the welcome notice sent to new joiners.
+    pub fn set_welcome_msg(&self, msg: &str) -> String {
+        let cleaned = msg.trim().to_owned();
+        hub(&self.hub).welcome_msg = cleaned.clone();
+        cleaned
+    }
+
+    /// Broadcasts a server notice to all announced players; returns recipient count.
+    pub fn broadcast_notice(&self, text: &str) -> usize {
+        let ids: Vec<u32> = hub(&self.hub)
+            .peers
+            .values()
+            .filter(|p| p.announced && p.conn.close_reason().is_none())
+            .map(|p| p.info.id)
+            .collect();
+        for &id in &ids {
+            self.notice(id, text);
+        }
+        ids.len()
+    }
+
+    /// All replicated shared objects currently registered.
+    pub fn objects(&self) -> Vec<NetObject> {
+        hub(&self.hub).objects.values().cloned().collect()
+    }
+
+    /// Online announced players with zone, coordinates, and live QUIC RTT.
+    pub fn players_detail(&self) -> Vec<serde_json::Value> {
+        hub(&self.hub)
+            .peers
+            .values()
+            .filter(|p| p.announced && p.conn.close_reason().is_none())
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.info.id,
+                    "name": p.info.name,
+                    "key": p.info.key,
+                    "short_key": p.info.short_key(),
+                    "zone": p.zone,
+                    "pos": p.pos.map(|q| serde_json::json!([q[0], q[1], q[2]])),
+                    "ping_ms": p.conn.rtt().as_millis() as u64,
+                })
+            })
+            .collect()
+    }
+
+    /// Finds an announced player by `#id`, numeric id, case-insensitive name, or key prefix.
+    fn find_peer_id(h: &Hub, who: &str) -> Option<u32> {
+        let q = who.trim();
+        if q.is_empty() {
+            return None;
+        }
+        if let Ok(id) = q.trim_start_matches('#').parse::<u32>()
+            && h.peers.get(&id).is_some_and(|p| p.announced && p.conn.close_reason().is_none())
+        {
+            return Some(id);
+        }
+        h.peers
+            .values()
+            .find(|p| p.announced && p.conn.close_reason().is_none() && p.info.name.eq_ignore_ascii_case(q))
+            .or_else(|| {
+                let low = q.to_ascii_lowercase();
+                h.peers.values().find(|p| {
+                    p.announced
+                        && p.conn.close_reason().is_none()
+                        && (p.info.key == low || p.info.key.starts_with(&low))
+                })
+            })
+            .map(|p| p.info.id)
+    }
+
+    /// Kicks an online player matched by `#id`, id, name, or key.
+    pub fn kick_by_query(&self, who: &str, reason: &str) -> Result<(u32, String), String> {
+        let reason = if reason.trim().is_empty() { "kicked by admin" } else { reason.trim() };
+        let (id, name, conn) = {
+            let h = hub(&self.hub);
+            let id = Self::find_peer_id(&h, who).ok_or_else(|| format!("no player `{}` in", who.trim()))?;
+            let p = &h.peers[&id];
+            (id, p.info.name.clone(), p.conn.clone())
+        };
+        close_kicked(&conn, reason);
+        (self.log)(format!("control kicked #{id} ({name}): {reason}"));
+        Ok((id, name))
+    }
+
+    /// Current ban entries shaped for JSON inspection.
+    pub fn bans_json(&self) -> Vec<serde_json::Value> {
+        hub(&self.hub).bans.rows_json()
+    }
+
+    /// Bans an online player or a 64-hex key and saves `bans.json`.
+    pub fn ban_by_query(&self, who: &str, by: &str, reason: &str) -> Result<(String, String, usize), String> {
+        let reason_str = if reason.trim().is_empty() { "banned by admin" } else { reason.trim() };
+        let q = who.trim();
+        let mut h = hub(&self.hub);
+        let (key, name, conn) = if let Some(id) = Self::find_peer_id(&h, q) {
+            let p = &h.peers[&id];
+            if p.info.is_guest() {
+                return Err("guests have no verified key; use kick instead".into());
+            }
+            (p.info.key.clone(), p.info.name.clone(), Some(p.conn.clone()))
+        } else {
+            let low = q.to_ascii_lowercase();
+            if low.len() == 64 && low.bytes().all(|b| b.is_ascii_hexdigit()) {
+                (low, String::new(), None)
+            } else {
+                return Err(format!("no player `{q}` in, and `{q}` is not a 64-hex key"));
+            }
+        };
+        let n = h
+            .bans
+            .add(key.clone(), &name, by, reason_str)
+            .ok_or_else(|| "already banned or invalid ban reason".to_owned())?;
+        let count = h.bans.rows_json().len();
+        if let Some(conn) = conn {
+            close_kicked(&conn, &format!("banned from this server. {reason_str}"));
+        }
+        let msg = self.save_bans(h, 0, format!("Banned {name} (ban {n})."));
+        if msg.contains("Not saved") {
+            return Err(msg);
+        }
+        Ok((key, name, count))
+    }
+
+    /// Removes a ban by number or key/prefix and saves `bans.json`.
+    pub fn unban_by_query(&self, who: &str) -> Result<usize, String> {
+        let mut h = hub(&self.hub);
+        if !h.bans.remove_by_key_or_number(who) {
+            return Err(format!("`{}` is no ban", who.trim()));
+        }
+        let count = h.bans.rows_json().len();
+        let msg = self.save_bans(h, 0, format!("Removed ban {}.", who.trim()));
+        if msg.contains("Not saved") {
+            return Err(msg);
+        }
+        Ok(count)
+    }
+
+    /// Instructs all other players to teleport to `target_id`'s current coordinates.
+    pub fn gather_to(&self, target_id: u32) -> Result<(String, usize), String> {
+        let (target_name, pos, others): (String, [f32; 3], Vec<u32>) = {
+            let h = hub(&self.hub);
+            let p = h
+                .peers
+                .get(&target_id)
+                .filter(|p| p.announced && p.conn.close_reason().is_none())
+                .ok_or_else(|| format!("player #{target_id} is not online"))?;
+            let pos = p
+                .pos
+                .ok_or_else(|| format!("player #{} has no reported coordinates yet", p.info.id))?;
+            let others = h
+                .peers
+                .values()
+                .filter(|other| other.announced && other.conn.close_reason().is_none() && other.info.id != target_id)
+                .map(|other| other.info.id)
+                .collect();
+            (p.info.name.clone(), pos, others)
+        };
+        let payload = vec![
+            serde_json::json!(pos[0]),
+            serde_json::json!(pos[1]),
+            serde_json::json!(pos[2]),
+            serde_json::json!(target_name),
+        ];
+        for id in &others {
+            self.emit(Target::Player(*id), "sixm:gather", payload.clone());
+        }
+        Ok((target_name, others.len()))
+    }
 }
 
 /// Starts serving on the current Tokio runtime; `log` gets a line per event.
@@ -1308,6 +1548,40 @@ pub async fn start_with_admins(options: ServerOptions, file: Option<std::path::P
     start_with_rules(options, file, admins, HostRules::default(), log).await
 }
 
+fn parse_udp_buf_mb(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|mb| mb.clamp(1, 16))
+        .unwrap_or(8)
+}
+
+#[cfg(windows)]
+fn tune_udp_socket(sock: &std::net::UdpSocket, bytes: usize) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i32, optlen: i32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    let sz = (bytes.min(i32::MAX as usize)) as i32;
+    let raw = sock.as_raw_socket() as usize;
+    unsafe {
+        let _ = setsockopt(raw, SOL_SOCKET, SO_RCVBUF, &raw const sz, std::mem::size_of::<i32>() as i32);
+        let _ = setsockopt(raw, SOL_SOCKET, SO_SNDBUF, &raw const sz, std::mem::size_of::<i32>() as i32);
+    }
+}
+
+#[cfg(not(windows))]
+fn tune_udp_socket(_sock: &std::net::UdpSocket, _bytes: usize) {}
+
+fn bind_tuned_udp(bind: SocketAddr) -> std::io::Result<(std::net::UdpSocket, usize)> {
+    let mb = parse_udp_buf_mb(std::env::var("SIXM_UDP_BUF_MB").ok().as_deref());
+    let sock = std::net::UdpSocket::bind(bind)?;
+    tune_udp_socket(&sock, mb << 20);
+    Ok((sock, mb))
+}
+
 pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::PathBuf>, admins: Roles,
     rules: HostRules, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
     let whitelist = file.as_ref().map(|p| bans::Whitelist::open(p)).unwrap_or_default();
@@ -1316,16 +1590,22 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
     if bans.broken { log(bans::WARNING.into()); }
     let (config, cert, key) = tls::server_config(options.cert.as_deref(), options.introduce.is_some())?;
     let fingerprint = tls::fingerprint(&cert);
-    let socket = std::net::UdpSocket::bind(options.bind).and_then(|s| crate::socket::Shared::new(s, options.behind_router)).map_err(|e| Error::Io(e.to_string()))?;
+    let (raw_socket, udp_buf_mb) = bind_tuned_udp(options.bind).map_err(|e| Error::Io(e.to_string()))?;
+    let socket = crate::socket::Shared::new(raw_socket, options.behind_router).map_err(|e| Error::Io(e.to_string()))?;
     let endpoint = socket.endpoint(Some(config)).map_err(|e| Error::Io(e.to_string()))?;
     let host = crate::meet::Host { socket, cert: Arc::new(cert), key: Arc::new(key) };
     let introducer = options.introduce.clone();
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
+    let password = options.password.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "none").map(str::to_owned);
     let shared: Shared = Arc::new(Mutex::new(Hub {
         rules, bans, whitelist,
         object_window: ObjectWindow::default(),
         own_peds: false,
+        max_players: options.max_players.max(1),
+        password,
+        police: options.police,
+        welcome_msg: options.welcome_msg.trim().to_owned(),
         next_id: 1,
         ids: std::collections::HashMap::new(),
         peers: BTreeMap::new(),
@@ -1346,6 +1626,9 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         scripts: None,
     }));
     let log: Log = Arc::new(log);
+    if !options.bind.ip().is_loopback() || std::env::var_os("SIXM_UDP_BUF_MB").is_some() {
+        log(format!("udp socket buffer tuned to {udp_buf_mb} MiB (rcv/snd)"));
+    }
     let hub2 = shared.clone();
     let log2 = log.clone();
     let stop = Arc::new(tokio::sync::Notify::new());
@@ -1366,7 +1649,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
                 i = endpoint.accept() => i,
             };
             let Some(incoming) = incoming else { break };
-            let (shared, log, max, builds) = (hub2.clone(), log2.clone(), options.max_players, options.builds);
+            let (shared, log, builds) = (hub2.clone(), log2.clone(), options.builds);
             let introduce = options.introduce.clone();
             let roles = admins.clone();
             let serving = serving.clone();
@@ -1387,7 +1670,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        if let Err(e) = serve(conn, waiting, shared, log.clone(), max, builds, roles).await {
+                        if let Err(e) = serve(conn, waiting, shared, log.clone(), builds, roles).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -2023,32 +2306,36 @@ impl Drop for Waiting {
     }
 }
 
-async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
+async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: Log, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let late = || Error::Protocol("did not join in time".into());
     let (mut send, mut recv) = waiting.until(conn.accept_bi()).await.ok_or_else(late)?.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO)).await.ok_or_else(late)?? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer, password }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO)).await.ok_or_else(late)?? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
     let supplied_name = name;
     let name: String = supplied_name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
-    let gated = hub(&shared).character_names.is_some();
-    // Where Fluxer is required, the Fluxer name replaces this one once the
-    // pass is checked: this one is not checked at all.
-    let fluxer_names = hub(&shared).fluxer.as_ref().is_some_and(|o| o.required);
+    let (gated, fluxer_names, wrong_password, server_full) = {
+        let h = hub(&shared);
+        let pass_bad = h.password.as_deref().is_some_and(|expected| password.as_deref().map(str::trim) != Some(expected));
+        let full = h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players;
+        (h.character_names.is_some(), h.fluxer.as_ref().is_some_and(|o| o.required), pass_bad, full)
+    };
     let mut warning = builds.notice(build);
     let problem = if version < VERSION {
         Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
     } else if version > VERSION {
         Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
+    } else if wrong_password {
+        Some("Wrong server password.".into())
     } else if name.is_empty() && !gated && !fluxer_names {
         Some("no name".into())
     } else if !fluxer_names && crate::names::offensive(&name) {
         Some(crate::names::REFUSED.into())
-    } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
+    } else if server_full {
         Some("the server is full".into())
     } else if builds.refuse {
         warning.take()
@@ -2124,7 +2411,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         drop(admins);
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
-        if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {
+        if h.peers.values().filter(|p| p.info.key != key).count() >= h.max_players {
             return Err("the server is full".into());
         }
         // Only metadata can make the snapshot impossible. Check it before
@@ -2234,9 +2521,19 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         }
         h.sync_things();
         let greeting = if has_chat { h.rules.greeting(&name) } else { None };
-        Ok((id, name, key, count, has_chat, welcome, stale, greeting))
+        let police_on = h.police;
+        let welcome_notice = if h.welcome_msg.is_empty() {
+            None
+        } else {
+            Some(
+                h.welcome_msg
+                    .replace("{name}", &name)
+                    .replace("{players}", &count.to_string()),
+            )
+        };
+        Ok((id, name, key, count, has_chat, welcome, stale, greeting, police_on, welcome_notice))
     })();
-    let (id, name, key, count, has_chat, welcome, stale, greeting) = match admitted {
+    let (id, name, key, count, has_chat, welcome, stale, greeting, police_on, welcome_notice) = match admitted {
         Ok(join) => join,
         Err(reason) => {
             refuse_with(&conn, &mut send, reason.clone()).await;
@@ -2281,7 +2578,23 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         // bundle reach this connection first, so it hears server_notice too.
         // Cached chat never asks; keep other messages flowing while we wait.
         // The build warning.
-        let notices: Vec<String> = warning.into_iter().collect();
+        let mut notices: Vec<String> = warning.into_iter().collect();
+        if let Some(msg) = welcome_notice {
+            notices.push(msg);
+        }
+        if police_on
+            && write_update(
+                &mut send,
+                &ServerMsg::Event {
+                    name: "sixm:police".to_owned(),
+                    args: vec![serde_json::Value::Bool(true)],
+                },
+            )
+            .await
+            .is_err()
+        {
+            return;
+        }
         if !notices.is_empty() || greeting.is_some() {
             if has_chat {
                 let until = tokio::time::Instant::now() + Duration::from_secs(2);

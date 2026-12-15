@@ -63,6 +63,9 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("flight/server.luau", include_str!("../resources/flight/server.luau")),
     ("playerblips/resource.toml", include_str!("../resources/playerblips/resource.toml")),
     ("playerblips/client.luau", include_str!("../resources/playerblips/client.luau")),
+    ("playerlist/resource.toml", include_str!("../resources/playerlist/resource.toml")),
+    ("playerlist/server.luau", include_str!("../resources/playerlist/server.luau")),
+    ("playerlist/client.luau", include_str!("../resources/playerlist/client.luau")),
     ("race/resource.toml", include_str!("../resources/race/resource.toml")),
     ("race/races.luau", include_str!("../resources/race/races.luau")),
     ("race/server.luau", include_str!("../resources/race/server.luau")),
@@ -125,6 +128,16 @@ pub struct Config {
     resources: Option<String>,
     update_resources: Option<bool>,
     key: Option<String>,
+    control: Option<String>,
+    password: Option<String>,
+    police: Option<bool>,
+    weather_mode: Option<String>,
+    weather_interval_mins: Option<u64>,
+    weather_pool: Option<Vec<String>>,
+    welcome_msg: Option<String>,
+    announce_msg: Option<String>,
+    announce_interval_mins: Option<u64>,
+    auto_save_mins: Option<u64>,
     #[serde(default)]
     list: ListConfig,
     #[serde(default)]
@@ -206,6 +219,39 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     take!(first_join);
     take!(introduce);
     take!(key);
+    take!(police);
+    take!(welcome_msg);
+    take!(announce_msg);
+    take!(announce_interval_mins);
+    take!(auto_save_mins);
+    if let Some(v) = c.control.filter(|s| !s.trim().is_empty())
+        && !flag("control")
+    {
+        args.control = Some(v);
+    }
+    if let Some(v) = c.password.filter(|s| !s.trim().is_empty())
+        && !flag("password")
+    {
+        args.password = Some(v);
+    }
+    if let Some(v) = c.weather_mode.filter(|s| !s.trim().is_empty())
+        && !flag("weather_mode")
+    {
+        args.weather_mode = Some(v);
+    }
+    if let Some(v) = c.weather_interval_mins
+        && !flag("weather_interval_mins")
+    {
+        args.weather_interval_mins = Some(v);
+    }
+    if let Some(v) = c.weather_pool
+        && !flag("weather_pool")
+    {
+        let joined = v.into_iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",");
+        if !joined.is_empty() {
+            args.weather_pool = Some(joined);
+        }
+    }
     if let Some(w) = c.weather
         && !flag("weather")
     {

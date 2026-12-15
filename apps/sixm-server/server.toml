@@ -16,6 +16,7 @@ open_port = true
 # The UDP port it listens on.
 bind = "0.0.0.0:30120"
 max_players = 32
+control = "127.0.0.1:30121"
 # By default, expect the build shipped with this server. Uncomment to
 # choose an earlier minimum, or set it to 0 to turn off the build check.
 # min_build = 0

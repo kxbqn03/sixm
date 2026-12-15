@@ -111,6 +111,47 @@ impl Bans {
         true
     }
 
+    pub fn rows_json(&self) -> Vec<serde_json::Value> {
+        self.records
+            .rows
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "number": r.number,
+                    "key": r.key,
+                    "name": r.name,
+                    "by": r.by,
+                    "unix": r.unix,
+                    "at": r.unix,
+                    "reason": r.reason,
+                })
+            })
+            .collect()
+    }
+
+    pub fn remove_by_key_or_number(&mut self, query: &str) -> bool {
+        let q = query.trim();
+        if q.is_empty() {
+            return false;
+        }
+        if let Ok(num) = q.trim_start_matches('#').parse::<u32>() {
+            if self.remove(num) {
+                return true;
+            }
+        }
+        let low = q.to_ascii_lowercase();
+        let before = self.records.rows.len();
+        self.records
+            .rows
+            .retain(|r| r.key != low && !r.key.starts_with(&low));
+        if self.records.rows.len() != before {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn list(&self, after: u32) -> Vec<String> {
         let mut lines = Vec::new();
         if self.broken { lines.push(WARNING.into()) }
