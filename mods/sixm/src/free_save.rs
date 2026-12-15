@@ -681,6 +681,10 @@ fn restore() -> bool {
 /// Waits for the title's runtime on a thread of its own: the title looks for
 /// its saves long before the first tick.
 pub fn start(m: &Mod) {
+    if std::env::var_os("LARP_DATA_DIR").is_some() {
+        m.log("save: SixM-Pro LARP_DATA_DIR isolation active; skipping free_save container hijack");
+        return;
+    }
     *lock(&MOD) = Some(m.clone());
     // Nothing kept: loaded with the game, and not again while it runs.
     let before = std::env::var(KEPT).ok().and_then(|w| w.parse().ok()).map(Who::of);

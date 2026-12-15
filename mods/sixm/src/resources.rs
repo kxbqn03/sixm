@@ -610,6 +610,10 @@ pub fn voice_running() -> bool {
     VOICE_RUNNING.load(std::sync::atomic::Ordering::Acquire)
 }
 
+pub fn has_running(name: &str) -> bool {
+    with_rt(|rt| rt.running.contains_key(name))
+}
+
 // Called while publishing a receiver, before it can queue any events.
 // The menu may switch servers between the network and resource ticks.
 pub fn new_connection() {

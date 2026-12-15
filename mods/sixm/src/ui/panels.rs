@@ -38,7 +38,10 @@ fn place(surface: Surface, screen: Rect, size: egui::Vec2) -> Rect {
     let margin = (screen.width() * 0.015).max(16.0);
     let corner = match surface {
         Surface::Menu => egui::pos2(screen.left() + margin, screen.top() + screen.height() * 0.2),
-        Surface::Hud => egui::pos2(screen.right() - margin - size.x, screen.top() + margin),
+        Surface::Hud => egui::pos2(
+            screen.right() - margin - size.x,
+            (screen.bottom() - margin - size.y).max(screen.top() + margin),
+        ),
     };
     Rect::from_min_size(corner, size).round()
 }
@@ -160,17 +163,17 @@ pub fn notice(ui: &egui::Ui, key: &str, fade: f32) {
     let small = FontId::proportional(12.0);
     let lines = [
         (
-            format!("Press {key} to open the server browser"),
+            format!("按 {key} 打开房间中心 · Insert 打开选房列表"),
             &body,
             Color32::from_gray(235),
         ),
         (
-            format!("On a laptop it may be Fn+{key}"),
+            format!("按 End 开关右下角雷达（笔记本可能需要 Fn+{key}）"),
             &small,
             Color32::from_gray(150),
         ),
     ];
-    let heading = painter.layout_no_wrap("SixM is loaded".into(), title.clone(), PINK);
+    let heading = painter.layout_no_wrap("SixM Pro 联机已就绪".into(), title.clone(), PINK);
     let widest = lines
         .iter()
         .map(|(t, f, _)| {
@@ -201,7 +204,7 @@ pub fn notice(ui: &egui::Ui, key: &str, fade: f32) {
     painter.text(
         egui::pos2(x, y),
         egui::Align2::LEFT_TOP,
-        "SixM is loaded",
+        "SixM Pro 联机已就绪",
         title,
         alpha(PINK),
     );
@@ -288,7 +291,7 @@ pub fn toasts(ui: &egui::Ui, toasts: &[Toast]) {
     let width = (screen.width() * 0.28).clamp(300.0, 460.0);
     let body = FontId::proportional(15.0);
     let label = FontId::proportional(11.0);
-    let mut bottom = screen.top() + screen.height() * 0.62;
+    let mut bottom = screen.top() + screen.height() * 0.56;
     for toast in toasts.iter().rev() {
         let fade = toast.shown(now);
         if fade <= 0.0 {
@@ -357,7 +360,12 @@ mod tests {
         let left = place(Surface::Menu, screen, size);
         assert!(left.left() < 100.0 && (left.top() - 216.0).abs() < 1.0);
         let hud = place(Surface::Hud, screen, size);
-        assert!(hud.right() <= screen.right() && hud.left() > 1000.0 && hud.top() < 100.0);
+        assert!(
+            hud.right() <= screen.right()
+                && hud.left() > 1000.0
+                && hud.bottom() <= screen.bottom()
+                && hud.top() > screen.center().y
+        );
         assert_eq!(height(&Band::Head, 20.0), 40.0);
     }
 

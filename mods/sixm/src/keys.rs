@@ -41,58 +41,58 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
         "menu",
-        "Server browser",
-        vk::F8,
+        "房间控制中心",
+        vk::HOME,
         pad::RIGHT_SHOULDER | pad::UP,
     ),
-    (Console, "console", "SixM console", vk::F9, 0),
+    (Console, "console", "联机控制台", vk::F8, 0),
     (
         Ride,
         "ride",
-        "Enter passenger seat",
+        "乘坐副驾 / 搭车",
         b'H' as u32,
         pad::RIGHT_SHOULDER | pad::RIGHT,
     ),
     (
         Spawn,
         "spawn",
-        "Spawn menu",
+        "生成菜单",
         vk::F1 + 2,
         pad::LEFT_SHOULDER | pad::LEFT,
     ),
     (
         Chat,
         "chat",
-        "Open chat",
+        "打开聊天",
         b'T' as u32,
         pad::LEFT_SHOULDER | pad::RIGHT,
     ),
-    (CommandChat, "command_chat", "Open chat with /", 0xBF, 0),
+    (CommandChat, "command_chat", "快捷指令聊天 /", 0xBF, 0),
     (
         Roster,
         "roster",
-        "Player list",
+        "在线玩家列表",
         0xC0,
         pad::RIGHT_SHOULDER | pad::DOWN,
     ),
-    (Talk, "talk", "Proximity chat (hold to talk)", b'N' as u32, 0),
-    (Up, "up", "Move up", vk::UP, pad::UP),
-    (Down, "down", "Move down", vk::DOWN, pad::DOWN),
-    (Left, "left", "Move left", vk::LEFT, pad::LEFT),
-    (Right, "right", "Move right", vk::RIGHT, pad::RIGHT),
-    (Accept, "accept", "Select / confirm", vk::ENTER, pad::A),
-    (Back, "back", "Back / close", vk::ESCAPE, pad::B),
+    (Talk, "talk", "语音对讲（按住说话）", b'N' as u32, 0),
+    (Up, "up", "上移", vk::UP, pad::UP),
+    (Down, "down", "下移", vk::DOWN, pad::DOWN),
+    (Left, "left", "左移", vk::LEFT, pad::LEFT),
+    (Right, "right", "右移", vk::RIGHT, pad::RIGHT),
+    (Accept, "accept", "确认 / 选择", vk::ENTER, pad::A),
+    (Back, "back", "返回 / 关闭", vk::ESCAPE, pad::B),
     (
         Secondary,
         "secondary",
-        "Secondary action",
+        "次要操作",
         b'R' as u32,
         pad::X,
     ),
-    (Tertiary, "tertiary", "Third action", b'M' as u32, pad::Y),
-    (PageUp, "page_up", "Previous page / tab", vk::PAGE_UP, pad::LEFT_SHOULDER),
-    (PageDown, "page_down", "Next page / tab", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
-    (HotMic, "hotmic", "Hot mic on / off", 0, 0),
+    (Tertiary, "tertiary", "第三操作", b'M' as u32, pad::Y),
+    (PageUp, "page_up", "上一页 / 切换标签", vk::PAGE_UP, pad::LEFT_SHOULDER),
+    (PageDown, "page_down", "下一页 / 切换标签", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
+    (HotMic, "hotmic", "自由麦开关", 0, 0),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -602,7 +602,7 @@ pub fn browser_map(m: &Mod) -> Value {
 pub fn model(m: &Mod) -> Value {
     let p = all(m);
     let rows=ACTIONS.iter().enumerate().map(|(i,(a,id,label,key,pad))|
-        json!({"id":id,"label":label,"group":if modal(*a){"Menu controls"}else{"Shortcuts"},"key":p[i].key,"pad":p[i].pad,"defaultKey":key,"defaultPad":pad})).collect::<Vec<_>>();
+        json!({"id":id,"label":label,"group":if modal(*a){"菜单导航控制"}else{"功能快捷键"},"key":p[i].key,"pad":p[i].pad,"defaultKey":key,"defaultPad":pad})).collect::<Vec<_>>();
     let keys = (0..=255)
         .filter(|&k| key_ok(k))
         .map(|k| json!([k, name_of(k)]))
@@ -631,18 +631,9 @@ pub fn model(m: &Mod) -> Value {
 /// and the console F9, 3 since LB and RB turn pages and tabs.
 const LAYOUT: u64 = 3;
 
-/// Bindings saved before [`LAYOUT`] 2 that still hold what were then the
-/// defaults (browser F7, console F8) move to the new ones. Keys the player
-/// chose stay.
+/// Bindings saved before [`LAYOUT`] 3 keep player's menu/console choices,
+/// and only fill unbound PageUp/PageDown pad shoulders once.
 fn moved(saved_layout: u64, mut p: Profile) -> Profile {
-    if saved_layout < LAYOUT && p[Menu as usize].key == vk::F7 && p[Console as usize].key == vk::F8 {
-        let mut trial = p;
-        trial[Menu as usize].key = vk::F8;
-        trial[Console as usize].key = vk::F9;
-        if validate(&trial).is_ok() {
-            p = trial;
-        }
-    }
     // Pages and tabs had no pad buttons before 3.
     if saved_layout < 3 && p[PageUp as usize].pad == 0 && p[PageDown as usize].pad == 0 {
         let mut trial = p;
@@ -834,6 +825,7 @@ mod tests {
     fn recovery_wins_over_rebound_ride_but_plain_f8_still_works() {
         let mut p = defaults();
         p[Menu as usize].key = vk::HOME;
+        p[Console as usize].key = vk::F9;
         p[Ride as usize].key = vk::F8;
         assert!(validate(&p).is_ok());
         assert!(reserved(p[Ride as usize].key, |_| true));
@@ -941,38 +933,24 @@ mod tests {
     #[test]
     fn the_browser_is_f8_and_the_console_f9() {
         let p = defaults();
-        assert_eq!(p[Menu as usize].key, vk::F8);
-        assert_eq!(p[Console as usize].key, vk::F9);
+        assert_eq!(p[Menu as usize].key, vk::HOME);
+        assert_eq!(p[Console as usize].key, vk::F8);
     }
     #[test]
     fn bindings_saved_with_the_old_defaults_move_once() {
-        // Saved before the move, still the old defaults: moved.
+        // Saved custom F7 / F8 bindings are preserved rather than overwritten.
         let mut old = defaults();
         old[Menu as usize].key = vk::F7;
         old[Console as usize].key = vk::F8;
         old[Chat as usize].key = b'U' as u32;
         let p = parse_saved(saved(&old, None)).unwrap();
-        assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::F8, vk::F9));
+        assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::F7, vk::F8));
         assert_eq!(p[Chat as usize].key, b'U' as u32, "the player's other keys stay");
-        // A key the player chose stays.
+        // Home / F8 defaults validate cleanly.
         let mut chosen = old;
         chosen[Menu as usize].key = vk::HOME;
         let p = parse_saved(saved(&chosen, None)).unwrap();
         assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::HOME, vk::F8));
-        // Chosen after the move, F7 and F8 are the player's own.
-        let p = parse_saved(saved(&old, Some(LAYOUT))).unwrap();
-        assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::F7, vk::F8));
-        // F9 taken by something that clashes: nothing moves.
-        let mut taken = old;
-        taken[Ride as usize].key = vk::F9;
-        if validate(&taken).is_ok() {
-            let p = parse_saved(saved(&taken, None)).unwrap();
-            let mut trial = taken;
-            trial[Menu as usize].key = vk::F8;
-            trial[Console as usize].key = vk::F9;
-            let expect = if validate(&trial).is_ok() { (vk::F8, vk::F9) } else { (vk::F7, vk::F8) };
-            assert_eq!((p[Menu as usize].key, p[Console as usize].key), expect);
-        }
     }
     #[cfg(windows)]
     #[test]

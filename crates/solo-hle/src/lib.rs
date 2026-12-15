@@ -35,7 +35,7 @@ pub mod control {
     pub(crate) fn follow() {
         let Some(path) = std::env::var_os("LARP_CONTROL") else { return };
         std::thread::spawn(move || {
-            let mut at = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let mut at = 0u64;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 let mut text = String::new();

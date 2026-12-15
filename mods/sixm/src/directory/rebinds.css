@@ -1,45 +1,104 @@
-/* A full-height console sheet within the SixM browser, not a second window. */
-.shell[data-menu-route=rebinds]>.mast,.shell[data-menu-route=rebinds]>.bar{display:none}
-.shell[data-menu-route=rebinds]{padding:clamp(8px,3vh,34px) max(10px,5vw);background:#11101bc9}
-.binds{align-self:center;width:min(900px,100%);min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden;border:1px solid #d8aebb55;border-radius:13px;background:#171522;box-shadow:0 24px 66px #0d091299}
-.bindHero{position:relative;isolation:isolate;overflow:hidden;display:flex;flex:none;background:linear-gradient(108deg,#ffd2aa,#f6a3a9 63%,#d693b6);color:#291a2b;padding:clamp(12px,3vh,27px) clamp(13px,3vw,30px)}
-.bindHero h1{font:850 clamp(32px,7vh,70px)/.95 var(--display);letter-spacing:-.035em;margin:.13em 0}
-.bindHero p{margin:5px 0 0;font-weight:580}
-.bindBrand{font-weight:730;font-size:.84rem}
-.bindMotif{position:absolute;right:0;inset-block:0;width:45%;z-index:-1;background:linear-gradient(137deg,#ffffff20 14%,transparent 14% 33%,#38214516 33% 48%,transparent 48% 66%,#ffffff2d 66% 68%,transparent 68%)}
-.bindHead,.bindRow{display:grid;grid-template-columns:minmax(100px,1.3fr) minmax(76px,1fr) minmax(87px,1.25fr);gap:clamp(5px,1.5vw,21px);align-items:center}
-.bindHead{flex:none;padding:9px 20px;color:#f5bdab;background:#ffffff0a;font-weight:650;font-size:.82rem;border-bottom:1px solid #ffffff20}
-.bindRows{overflow:auto;min-height:0;flex:1;padding:0 20px;scrollbar-width:thin;scroll-padding:12px}
-.bindRows h2{margin:12px 0 4px;color:#f2bbad;font-size:.80rem;font-weight:700}
-.bindRow{min-height:42px;border-bottom:1px solid #ffffff12}
-.bindRow label{font-weight:600;font-size:clamp(.75rem,1.56vw,.94rem)}
-.bindRow select{display:block;width:100%;min-width:0;padding:5px 8px;background:#242031;border:1px solid #cdaad34d;border-radius:6px;font-size:.85rem}
-.bindKey{display:flex;gap:4px;min-width:0}
-.bindKey .bindPick{flex:1;min-width:0;padding:5px 8px;text-align:left;background:#242031;border:1px solid #cdaad34d;border-radius:6px;font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bindKey .bindPick:hover{border-color:#ffb699}
-.bindKey .listening{background:#ffb699;border-color:#ffb699;color:#241526;font-weight:700}
-.bindClear{flex:none;width:26px;padding:0;background:none;border:1px solid transparent;border-radius:6px;color:#c9b7c9}
-.bindClear:hover{border-color:#cdaad34d;color:#fff}
-.bindRow:focus-within{background:#8cebd711}
-.bindStatus{padding:9px 20px 3px;color:#ffccbd;font-size:.88rem;min-height:32px;flex:none}
-.bindFoot,.bindFoot span{display:flex;justify-content:space-between;gap:8px;align-items:center}
-.bindFoot{padding:6px 20px;flex:none}.bindFoot .primary{min-height:34px}
-.bindRecovery{color:#c9b7c9;font-size:.74rem;margin:1px 20px 10px;flex:none}
-@media(max-width:620px){.bindHead,.bindRows,.bindFoot,.bindStatus{padding-inline:10px}.bindRow select{padding-inline:2px;font-size:.76rem}}
-@media(max-height:475px){.bindHero p,.bindRecovery{display:none}.bindRows h2{margin-top:5px}.bindRow{min-height:34px}}
-/* Voice and controls share the same overlay and controller focus order. */
-.settingsNav{display:flex;gap:8px;padding:8px 20px;border-bottom:1px solid #ffffff1e;flex:none}
-.settingsNav button{border-radius:7px;padding:6px 14px;border:1px solid transparent}
-.settingsNav [aria-pressed=true]{background:#34413e;border-color:#9ae6ca;color:#dbffef}
-#settingsClose{margin-left:auto}
-.settingsVoice{flex:1;min-height:0;overflow:auto;padding:0 20px 12px}
-.settingsControls{display:flex;flex-direction:column;min-height:0;flex:1}
-.settingsVoice[hidden],.settingsControls[hidden]{display:none}
-.voiceLead{color:#ddc5cf;margin:12px 0;line-height:1.4}
-.voiceSetting{display:grid;grid-template-columns:minmax(115px,1fr) minmax(95px,200px);gap:10px;align-items:center;padding:10px 0;border-block-end:1px solid #ffffff1c}
-.voiceSetting label{font-weight:750;font-size:.94rem}.voiceSetting small{display:block;color:#c9bacd;margin-top:2px}
-.voiceSetting select{width:100%;min-width:0;padding:7px 8px;color:#f7e6ed;background:#242031;border:1px solid #cdaad36e;border-radius:6px}
-.voiceSetting button{width:100%;min-width:0;padding:7px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px;color:#f7e6ed;background:#242031;border:1px solid #cdaad36e;border-radius:6px}
-.voiceSetting:focus-within{background:#8cebd711}
-.voiceFoot{display:flex;gap:8px;justify-content:space-between;align-items:center;padding-top:12px}
-@media(max-width:620px){.settingsNav,.settingsVoice{padding-inline:10px}.settingsNav button{padding-inline:9px}}
+.shell[data-menu-route=rebinds] > .mast,
+.shell[data-menu-route=rebinds] > .bar { display: none; }
+.shell[data-menu-route=rebinds] {
+  padding: clamp(12px, 3vh, 32px) max(14px, 4vw);
+  background: rgba(6, 8, 16, 0.78);
+}
+.binds {
+  align-self: center;
+  width: min(880px, 100%);
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(155deg, rgba(24, 30, 52, 0.88), rgba(11, 14, 26, 0.94));
+  backdrop-filter: blur(26px) saturate(160%);
+  box-shadow: 0 24px 66px rgba(0, 0, 0, 0.55), inset 0 1px 0 var(--shine);
+}
+.bindHero {
+  position: relative;
+  display: flex;
+  flex: none;
+  background: linear-gradient(120deg, rgba(99, 102, 241, 0.32), rgba(14, 165, 233, 0.24));
+  border-bottom: 1px solid var(--line);
+  color: #fff;
+  padding: 18px 22px;
+}
+.bindHero h1 { font: 800 28px/1.1 var(--display); margin: 4px 0; }
+.bindHero p { margin: 2px 0 0; color: var(--dim); font-size: 13px; }
+.bindBrand { font-weight: 700; font-size: 12px; color: #7dd3fc; letter-spacing: 0.06em; }
+.bindHead, .bindRow {
+  display: grid;
+  grid-template-columns: minmax(110px, 1.3fr) minmax(86px, 1fr) minmax(96px, 1.2fr);
+  gap: 14px;
+  align-items: center;
+}
+.bindHead {
+  flex: none;
+  padding: 9px 22px;
+  color: #7dd3fc;
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 650;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.bindRows { overflow: auto; min-height: 0; flex: 1; padding: 0 22px; scrollbar-width: thin; }
+.bindRows h2 { margin: 12px 0 4px; color: #a5b4fc; font-size: 12px; font-weight: 700; }
+.bindRow { min-height: 42px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.bindRow label { font-weight: 600; font-size: 13px; }
+.bindRow select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  background: rgba(6, 9, 18, 0.85);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.bindStatus { padding: 8px 22px 2px; color: var(--mint); font-size: 12.5px; min-height: 28px; flex: none; }
+.bindFoot, .bindFoot span { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.bindFoot { padding: 8px 22px; flex: none; }
+.bindFoot .primary { min-height: 36px; }
+.bindRecovery { color: var(--faint); font-size: 11.5px; margin: 2px 22px 12px; flex: none; }
+.settingsNav { display: flex; gap: 8px; padding: 10px 22px; border-bottom: 1px solid var(--line); flex: none; }
+.settingsNav button {
+  border-radius: 9px;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--dim);
+}
+.settingsNav [aria-pressed=true] {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #fff;
+}
+#settingsClose { margin-left: auto; }
+.settingsVoice { flex: 1; min-height: 0; overflow: auto; padding: 0 22px 14px; }
+.settingsControls { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.voiceLead { color: var(--dim); margin: 12px 0; font-size: 13px; }
+.voiceSetting {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(110px, 200px);
+  gap: 10px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.voiceSetting label { font-weight: 700; font-size: 13.5px; }
+.voiceSetting small { display: block; color: var(--dim); margin-top: 2px; font-size: 12px; }
+.voiceSetting select {
+  width: 100%;
+  padding: 7px 9px;
+  color: var(--ink);
+  background: rgba(6, 9, 18, 0.85);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.voiceFoot { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding-top: 12px; }
+.npGroup { margin-top: 14px; padding-top: 10px; border-top: 1px dashed rgba(255, 255, 255, 0.14); }
+.npHint { color: var(--dim); font-size: 12px; }

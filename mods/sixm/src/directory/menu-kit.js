@@ -30,10 +30,11 @@
         if((busy&&!interrupt)||!/^[a-z][a-z0-9_.-]{0,95}$/.test(route))return;
         const own=++epoch;busy=true;onBusy?.(true);
         try{const result=await transport(route,body);if(own===epoch&&result?.error)onError?.(route,result.error);return own===epoch?result:undefined;}
-        catch(_){if(own===epoch)onError?.(route,'Could not contact SixM. Try again or open Classic view.');}
+        catch(_){if(own===epoch)onError?.(route,'连不上 SixM 服务，请重试或切到「经典视图」。');}
         finally{if(own===epoch){busy=false;onBusy?.(false);}}
       },
     });
   }
   Object.defineProperty(window,'SixMMenu',{value:Object.freeze({createShell,createActions,editable})});
 })();
+

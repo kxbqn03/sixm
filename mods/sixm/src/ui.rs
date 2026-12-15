@@ -126,48 +126,76 @@ fn load_cjk_fallback(m: &Mod, context: &egui::Context) {
     }
 }
 
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INSTALLER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
 pub fn start(m: &Mod) {
     let dir = m.data_dir();
     if dir.join("no-egui.txt").exists() {
         return m.log("ui: no-egui.txt: the browser is the one shown before");
     }
-    match sixm_egui::install() {
-        Ok(()) => {
-            clear_host_note_soon(m);
-            let context = egui::Context::default();
-            browser::style(&context);
-            if let Err(e) = race_hud::load_font(&context) {
-                m.log(&format!("ui: the race HUD's type: {e}; egui's own instead"));
+    STOPPING.store(false, std::sync::atomic::Ordering::Release);
+    clear_host_note_soon(m);
+    let m_bg = m.clone();
+    let dir_bg = dir.clone();
+    match std::thread::Builder::new()
+        .name("sixm-egui-init".into())
+        .spawn(move || {
+            if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
+                return;
             }
-            load_cjk_fallback(m, &context);
-            *ui() = Some(Ui {
-                context,
-                typed: String::new(),
-                held: [false; 2],
-                shortcuts_held: [false; 4],
-                put_back: None,
-                said_error: false,
-                browser: browser::State::load(&dir),
-                settings: settings::State::load(&dir),
-                console: console::State::default(),
-                panels: [None, None],
-                drew: false,
-                shown: false,
-                notice: None,
-                greeted: false,
-                toasts: Vec::new(),
-                plates: Vec::new(),
-                plates_at: None,
-                race_hud: None,
-            });
-            m.log("ui: the game's frames are hooked for egui");
+            match sixm_egui::install() {
+                Ok(()) => {
+                    if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
+                        sixm_egui::uninstall();
+                        return;
+                    }
+                    let context = egui::Context::default();
+                    browser::style(&context);
+                    if let Err(e) = race_hud::load_font(&context) {
+                        m_bg.log(&format!("ui: the race HUD's type: {e}; egui's own instead"));
+                    }
+                    load_cjk_fallback(&m_bg, &context);
+                    *ui() = Some(Ui {
+                        context,
+                        typed: String::new(),
+                        held: [false; 2],
+                        shortcuts_held: [false; 4],
+                        put_back: None,
+                        said_error: false,
+                        browser: browser::State::load(&dir_bg),
+                        settings: settings::State::load(&dir_bg),
+                        console: console::State::default(),
+                        panels: [None, None],
+                        drew: false,
+                        shown: false,
+                        notice: None,
+                        greeted: false,
+                        toasts: Vec::new(),
+                        plates: Vec::new(),
+                        plates_at: None,
+                        race_hud: None,
+                    });
+                    m_bg.log("ui: the game's frames are hooked for egui");
+                }
+                Err(e) => m_bg.log(&format!("ui: {e}; the browser is the one shown before")),
+            }
+        }) {
+        Ok(handle) => {
+            *INSTALLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         }
-        Err(e) => m.log(&format!("ui: {e}; the browser is the one shown before")),
+        Err(e) => {
+            m.log(&format!("ui: could not spawn egui init thread: {e}"));
+        }
     }
 }
 
 /// Before the mod is unloaded: the frames are the game's alone again.
 pub fn stop() {
+    STOPPING.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(installer) = INSTALLER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = installer.join();
+    }
     if let Some(clearing) = CLEARING.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = clearing.join();
     }
@@ -909,11 +937,11 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
             let painter = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Tooltip, egui::Id::new("sixm_hot_mic")));
             let sending = crate::voice::transmitting();
-            let at = ui.max_rect().right_top() + egui::vec2(-14.0, 12.0);
-            let rect = egui::Rect::from_min_size(at - egui::vec2(172.0,0.0), egui::vec2(172.0,28.0));
+            let top_center = egui::pos2(ui.max_rect().center().x - 86.0, ui.max_rect().top() + 12.0);
+            let rect = egui::Rect::from_min_size(top_center, egui::vec2(172.0, 28.0));
             painter.rect_filled(rect, 5.0, egui::Color32::from_gray(20));
             painter.text(rect.center(), egui::Align2::CENTER_CENTER,
-                if sending { "HOT MIC · SENDING" } else { "HOT MIC" },
+                if sending { "自由麦 · 说话中" } else { "自由麦已开" },
                 egui::FontId::proportional(15.0),
                 if sending { egui::Color32::LIGHT_GREEN } else { egui::Color32::YELLOW });
         }

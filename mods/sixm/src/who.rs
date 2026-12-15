@@ -1,4 +1,4 @@
-//! END 键房间玩家雷达、实时延迟与快捷工具面板（基于 build 191 `Surface::Menu` 自绘渲染）。
+//! END 键房间玩家雷达、实时延迟与快捷工具面板（基于 build 191 `Surface::Hud` 右下角自绘渲染）。
 
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,7 +15,7 @@ use crate::{combat, console, menu, net, tp};
 static OPEN: AtomicBool = AtomicBool::new(false);
 static SELECTED: AtomicUsize = AtomicUsize::new(0);
 
-const MOST: usize = 18;
+const MOST: usize = 12;
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
@@ -27,8 +27,8 @@ pub fn open() {
 
 pub fn close(m: &Mod) {
     if OPEN.swap(false, Ordering::Relaxed) {
-        crate::ui::hide_panel(Surface::Menu);
-        m.hide_panel(Surface::Menu);
+        crate::ui::hide_panel(Surface::Hud);
+        m.hide_panel(Surface::Hud);
     }
 }
 
@@ -78,7 +78,7 @@ fn activity_tag(flags_bits: u16) -> &'static str {
 }
 
 pub fn tick(m: &Mod) {
-    if menu::is_open() || console::is_open() {
+    if menu::is_open() || console::is_open() || crate::resources::has_running("playerlist") {
         close(m);
         return;
     }
@@ -147,22 +147,43 @@ pub fn tick(m: &Mod) {
     } else if m.key_pressed(vk::key('U')) {
         tp::unfreeze_now(m);
         crate::ui::notify(m, "已解除冻结/卡住状态", 2500);
+    } else if m.key_pressed(vk::key('M')) {
+        #[cfg(windows)]
+        if let Some(target) = players.get(SELECTED.load(Ordering::Relaxed)) {
+            let was_muted = crate::voice::mutes().contains(&target.id);
+            crate::voice::set_muted(target.id, !was_muted);
+            crate::ui::notify(
+                m,
+                &format!(
+                    "{} #{} {}",
+                    if was_muted { "已取消静音" } else { "已静音" },
+                    target.id,
+                    target.name
+                ),
+                2500,
+            );
+        }
     }
 
-    let mut p = Panel::new(72);
+    #[cfg(windows)]
+    let mutes = crate::voice::mutes();
+    #[cfg(not(windows))]
+    let mutes: Vec<u32> = Vec::new();
+
+    let mut p = Panel::new(56);
     let addr = net::server_addr().unwrap_or_else(|| "未联机".into());
     let (srv_rtt, srv_tone) = ms(view.as_ref().and_then(|v| v.server_rtt.as_ref()));
     let self_id = view.as_ref().and_then(|v| v.id);
     p.row(
         Band::Title,
         [
-            (0, format!("在线玩家雷达 ({}) · END", count + usize::from(self_id.is_some())), Tone::Accent),
-            (48, format!("服务器 {srv_rtt}"), srv_tone),
+            (0, format!("玩家雷达 ({}) · END", count + usize::from(self_id.is_some())), Tone::Accent),
+            (36, format!("服 {srv_rtt}"), srv_tone),
         ],
     );
     p.row(
         Band::Plain,
-        [(0, format!("房间地址: {addr}"), Tone::Dim)],
+        [(0, format!("房间: {addr}"), Tone::Dim)],
     );
 
     let me_pos = game::player_ped(m).and_then(|ped| game::coords(m, ped));
@@ -180,16 +201,27 @@ pub fn tick(m: &Mod) {
             let tag = view
                 .as_ref()
                 .and_then(|v| v.states.get(&info.id))
-                .map_or("连接中", |(st, _)| activity_tag(st.flags));
+                .map_or("连线中", |(st, _)| activity_tag(st.flags));
+            #[cfg(windows)]
+            let talking = crate::voice::talking(Some(info.id));
+            #[cfg(not(windows))]
+            let talking = false;
+            let voice_tag = if mutes.contains(&info.id) {
+                "[静]"
+            } else if talking {
+                "[麦]"
+            } else {
+                ""
+            };
             let (prtt, ptone) = ms(view.as_ref().and_then(|v| v.ping_of(info.id)).as_ref());
             let band = if idx == sel { Band::Selected } else { Band::Plain };
             let prefix = if idx == sel { ">" } else { " " };
             p.row(
                 band,
                 [
-                    (0, format!("{prefix} #{} {} [{}]", info.id, info.name, tag), Tone::Text),
-                    (40, dist_text(dist), Tone::Dim),
-                    (54, prtt, ptone),
+                    (0, format!("{prefix}#{} {} {}{}", info.id, info.name, tag, voice_tag), Tone::Text),
+                    (34, dist_text(dist), Tone::Dim),
+                    (44, prtt, ptone),
                 ],
             );
         }
@@ -201,18 +233,18 @@ pub fn tick(m: &Mod) {
         }
     }
 
-    let god_txt = if combat::god_mode() { "G无敌[开]" } else { "G无敌[关]" };
+    let god_txt = if combat::god_mode() { "G无敌开" } else { "G无敌关" };
     p.row(Band::Rule, []);
     p.row(
         Band::Plain,
         [(
             0,
-            format!("↑↓选人 Enter传送 R测延迟 | H回血 F修车 {god_txt} W路点 U解冻 Esc关"),
+            format!("↑↓选 Enter传 M静音 R测速 H血 F修 {god_txt} W路点 U解冻"),
             Tone::Dim,
         )],
     );
 
-    if !crate::ui::show_panel(m, Surface::Menu, &p) {
-        m.show_panel(Surface::Menu, &p);
+    if !crate::ui::show_panel(m, Surface::Hud, &p) {
+        m.show_panel(Surface::Hud, &p);
     }
 }

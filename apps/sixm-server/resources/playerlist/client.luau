@@ -1,8 +1,8 @@
 --!strict
--- LarpCity 联机实时网络延迟监测、在线玩家列表与传送雷达（右上角常驻延迟浮条 + END 键列表 + /net 开关）
+-- LarpCity 联机实时网络延迟监测、在线玩家列表与传送雷达（右下角常驻延迟浮条 + END 键列表 + /net 开关）
 
-local COLUMNS = 60
-local MINI_COLS = 46
+local COLUMNS = 56
+local MINI_COLS = 44
 local PAGE = 10
 local PROBE_INTERVAL = 2.0
 local PROBE_TIMEOUT = 4.0
@@ -398,7 +398,7 @@ register_command("net", function()
 		),
 		4000
 	)
-end, { help = "开关右上角实时延迟/丢包浮条并查看网络详情: /net" })
+end, { help = "开关右下角实时延迟/丢包浮条并查看网络详情: /net" })
 
 on("tick", function()
 	local t = now()
@@ -432,7 +432,7 @@ on("tick", function()
 	end
 	if input.pressed("h") then
 		mini_net = not mini_net
-		ui.notify(if mini_net then "已开启右上角常驻延迟浮条" else "已隐藏右上角延迟浮条", 2000)
+		ui.notify(if mini_net then "已开启右下角常驻延迟浮条" else "已隐藏右下角延迟浮条", 2000)
 		draw()
 		return
 	end

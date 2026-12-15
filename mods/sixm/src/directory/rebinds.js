@@ -1,95 +1,57 @@
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), root=$('rebinds'), body=$('bindRows'), status=$('bindStatus');
-let model=null,draft=[],pending=false,epoch=0,voiceSaved=null,section='voice';
-// The row waiting for a key to be pressed.
-let listening=null,ctrl=0;
-// The talk key as shown in hints.
-function showTalk(){
-  const row=draft.find(r=>r.id==='talk');if(!row)return;
-  const name=row.key||!row.pad?named(keysFor(row),row.key):named(model.pads,row.pad);
-  document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=name;});
-}
-const named=(list,id)=>list.find(x=>x[0]===id)?.[1]||'Unbound';
-const keysFor=row=>model.holdKeys?.[row.id]||model.keys;
+let model=null,draft=[],saved=[],pending=false,epoch=0,voiceSaved=null,npSaved=null,section='voice';
 const voiceFields=['voiceEnabled','voiceHot','voiceNoise','voiceMic','voiceOutput'];
 function fill(id,min,max,defaultValue){
   const picker=$(id);picker.replaceChildren();
   for(let n=min;n<=max;n+=25){
-    const option=document.createElement('option');option.value=n;option.textContent=n+'%'+(n===defaultValue?' (default)':'');
+    const option=document.createElement('option');option.value=n;option.textContent=n+'%'+(n===defaultValue?'（默认）':'');
     picker.append(option);
   }
 }
-const voiceSnapshot=()=>({hotMic:$('voiceHot').checked,enabled:$('voiceEnabled').value==='on',noiseSuppression:$('voiceNoise').value==='on',mic:Number($('voiceMic').value),output:Number($('voiceOutput').value)});
+const voiceSnapshot=()=>({hotMic:$('voiceHot').value==='on',enabled:$('voiceEnabled').value==='on',noiseSuppression:$('voiceNoise').value==='on',mic:Number($('voiceMic').value),output:Number($('voiceOutput').value)});
 const voiceDirty=()=>!!voiceSaved&&Object.entries(voiceSnapshot()).some(([key,value])=>value!==voiceSaved[key]);
 function loadVoice(p){
-  $('voiceHot').checked=p.hotMic===true;$('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
+  $('voiceHot').value=p.hotMic?'on':'off';$('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
+}
+const npSnapshot=()=>({shown:$('npShown')?.value==='on',range:Number($('npRange')?.value||120)});
+const npDirty=()=>!!npSaved&&Object.entries(npSnapshot()).some(([k,v])=>v!==npSaved[k]);
+function loadNameplates(n){
+  if(!n||!$('npShown'))return;
+  $('npShown').value=n.shown===false?'off':'on';
+  const r=String(n.range||120);
+  if($('npRange')){$('npRange').value=[...$('npRange').options].some(o=>o.value===r)?r:'120';}
 }
 function selectSection(next){
-  listen(null);section=next;
+  section=next;
   for(const [key,button,panel] of [['voice','voiceTab','voicePanel'],['controls','controlsTab','controlsPanel']]){
     $(button).setAttribute('aria-pressed',String(next===key));$(panel).hidden=next!==key;
   }
-  text(next==='voice'?'Voice settings are saved on this PC.':'Click a key, then press the one you want. It is saved at once.');
+  text(next==='voice'?'语音设置会保存在这台电脑上。':'选一个按键或手柄键，然后保存。');
   buttons();
 }
+const snapshot=()=>draft.map(r=>({id:r.id,key:r.key,pad:r.pad}));
+const dirty=()=>JSON.stringify(snapshot())!==JSON.stringify(saved);
 function text(message){status.textContent=message;}
-function buttons(){ $('bindReset').disabled=pending;$('voiceSave').disabled=pending||!voiceDirty();$('voiceReset').disabled=pending||!voiceSaved;$('voiceTab').disabled=!voiceSaved||pending;$('controlsTab').disabled=pending;for(const id of voiceFields)$(id).disabled=pending||!voiceSaved;
-  $('voiceHot').disabled ||= $('voiceEnabled').value!=='on';
-  $('voiceHint').textContent=$('voiceHot').checked&&$('voiceEnabled').value==='on'?'Hot mic is on: players near you hear you when you speak.':'Hold the talk key to speak.';
-}
+function buttons(){ $('bindSave').disabled=pending||!dirty();$('bindReset').disabled=pending;$('voiceSave').disabled=pending||!voiceDirty();$('voiceReset').disabled=pending||!voiceSaved;$('voiceTab').disabled=!voiceSaved||pending;$('controlsTab').disabled=pending;for(const id of voiceFields)$(id).disabled=pending||!voiceSaved;$('voiceHot').disabled=pending||!voiceSaved||$('voiceEnabled').value!=='on';if($('npSave'))$('npSave').disabled=pending||!npDirty();if($('npShown'))$('npShown').disabled=pending||!npSaved;if($('npRange'))$('npRange').disabled=pending||!npSaved; }
 function draw(){
   body.replaceChildren();let group;
   for(const row of draft){
     if(group!==row.group){group=row.group;const heading=document.createElement('h2');heading.textContent=group;body.append(heading);}
     const line=document.createElement('div');line.className='bindRow';
     const label=document.createElement('label');label.textContent=row.label;label.htmlFor='key-'+row.id;line.append(label);
-    const cell=document.createElement('div');cell.className='bindKey';
-    const key=document.createElement('button');key.type='button';key.id='key-'+row.id;key.className='bindPick';
-    key.textContent=named(keysFor(row),row.key);key.setAttribute('aria-label',row.label+' (Keyboard): '+key.textContent);
-    key.onclick=()=>{if(!pending)listen(row);};
-    const clear=document.createElement('button');clear.type='button';clear.className='bindClear';clear.textContent='×';
-    clear.title='No key';clear.setAttribute('aria-label',row.label+': no key');clear.tabIndex=-1;clear.hidden=!row.key;
-    clear.onclick=()=>{listen(null);void assign(row,'key',0);};
-    cell.append(key,clear);line.append(cell);
-    const picker=document.createElement('select');picker.id='pad-'+row.id;picker.className='bindPick';
-    picker.setAttribute('aria-label',row.label+' (Controller)');
-    for(const [id,name] of model.pads){const option=document.createElement('option');option.value=id;option.textContent=name;picker.append(option);}
-    picker.value=row.pad;picker.onchange=()=>void assign(row,'pad',Number(picker.value));
-    line.append(picker);
+    for(const [field,list,caption] of [['key',model.keys,'键盘'],['pad',model.pads,'手柄']]){
+      const picker=document.createElement('select');picker.id=field+'-'+row.id;
+      picker.setAttribute('aria-label',row.label+' ('+caption+')');
+      for(const [id,name] of list){const option=document.createElement('option');option.value=id;option.textContent=name;picker.append(option);}
+      picker.value=row[field];picker.onchange=()=>{row[field]=Number(picker.value);text('有未保存的修改');buttons();};
+      line.append(picker);
+    }
     body.append(line);
   }
   buttons();
 }
-// Waits for a key for `row`; null stops waiting.
-function listen(row){
-  if(listening){
-    const key=$('key-'+listening.id);
-    if(key){key.textContent=named(keysFor(listening),listening.key);key.classList.remove('listening');}
-  }
-  clearTimeout(ctrl);listening=row;if(!row)return;
-  const key=$('key-'+row.id);key.textContent='Press a key…';key.classList.add('listening');key.focus();
-  text(row.label+': press a key'+(model.holdKeys?.[row.id]?' or a mouse button':'')+(row.id==='back'?'.':'. Esc keeps the one it has.'));
-}
-// A pressed key as Windows numbers it, left and right apart.
-const SIDES={ControlLeft:0xA2,ControlRight:0xA3,ShiftLeft:0xA0,ShiftRight:0xA1,AltLeft:0xA4,AltRight:0xA5};
-const MOUSE={1:4,3:5,4:6};
-function heard(code,name){
-  const row=listening;if(!row)return;
-  if(!keysFor(row).some(k=>k[0]===code)){
-    text((name||'That key')+' can’t be used for '+row.label.toLowerCase()+'. Press another, or Esc.');return;
-  }
-  listen(null);void assign(row,'key',code);
-}
-async function assign(row,field,value){
-  if(row[field]===value){text(row.label+' stays as it was.');return;}
-  const reply=await request('binding-set',{id:row.id,field,value});
-  if(!model)return;
-  if(reply)for(const now of reply.rows||[]){const r=draft.find(x=>x.id===now.id);if(r){r.key=now.key;r.pad=now.pad;}}
-  redraw(field+'-'+row.id);
-  if(reply){showTalk();text(reply.note||'Saved.');}
-}
-function redraw(focus){const top=body.scrollTop;draw();body.scrollTop=top;$(focus)?.focus({preventScroll:true});}
 async function request(route,data={}){
   if(pending)return false;
   pending=true;const same=++epoch;buttons();
@@ -98,78 +60,50 @@ async function request(route,data={}){
     const reply=await res.json();
     if(same!==epoch||!model)return false;
     if(!reply?.ok){text(reply?.error||'Could not apply changes.');return false;}
-    return reply;
+    return true;
   }catch(_){if(same===epoch)text('Could not reach SixM. Try again.');return false;}
   finally{if(same===epoch){pending=false;buttons();}}
 }
-$('bindReset').onclick=async()=>{
-  listen(null);
-  const rows=draft.map(r=>({id:r.id,key:r.defaultKey,pad:r.defaultPad}));
-  if(await request('bindings-save',{rows})){
-    for(const r of draft){r.key=r.defaultKey;r.pad=r.defaultPad;}
-    redraw('bindReset');showTalk();text('Your controls are back to the defaults.');
-  }
+$('bindSave').onclick=async()=>{
+  if(!dirty())return;
+  const payload=snapshot();
+  if(await request('bindings-save',{rows:payload})){saved=payload;text('按键已保存在本机。');buttons();}
+};
+$('bindReset').onclick=()=>{
+  for(const r of draft){r.key=r.defaultKey;r.pad=r.defaultPad;}
+  draw();$('bindReset').focus();text('已选中默认值，点保存后生效。');
 };
 function close(){void request('close');}
 $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 $('voiceTab').onclick=()=>selectSection('voice');$('controlsTab').onclick=()=>selectSection('controls');
-for(const id of voiceFields)$(id).onchange=()=>{text('Unsaved voice settings');buttons();};
-$('talkChange').onclick=()=>{
-  selectSection('controls');
-  const row=draft.find(r=>r.id==='talk');if(!row)return;
-  listen(row);$('key-talk').scrollIntoView({block:'center'});
-};
+for(const id of voiceFields)$(id).onchange=()=>{text('语音设置有改动，尚未保存');buttons();};
 $('voiceSave').onclick=async()=>{
   if(!voiceDirty())return;
   const payload=voiceSnapshot();
-  if(await request('voice-save',{...payload,previousHot:voiceSaved.hotMic})){voiceSaved=payload;text('Voice settings saved.');buttons();}
+  if(await request('voice-save',{...payload,previousHot:!!voiceSaved.hotMic})){voiceSaved=payload;text('语音设置已保存。');buttons();}
 };
-$('voiceReset').onclick=()=>{loadVoice(model.voice.defaults);text('Defaults selected. Save to apply them.');buttons();};
+$('voiceReset').onclick=()=>{loadVoice(model.voice.defaults);text('已选中默认值，点保存后生效。');buttons();};
+if($('npShown'))$('npShown').onchange=()=>{text('名牌设置有改动，尚未保存');buttons();};
+if($('npRange'))$('npRange').onchange=()=>{text('名牌设置有改动，尚未保存');buttons();};
+if($('npSave'))$('npSave').onclick=async()=>{
+  if(!npDirty())return;
+  const payload=npSnapshot();
+  if(await request('nameplates-save',payload)){npSaved=payload;text('头顶名牌设置已保存。');buttons();}
+};
 window.addEventListener('keydown',e=>{
-  if(root.hidden)return;
-  if(listening){
-    e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
-    if(e.code==='Escape'&&listening.id!=='back'){const was=listening;listen(null);text(was.label+' stays as it was.');return;}
-    clearTimeout(ctrl);
-    const code=SIDES[e.code]||e.keyCode,name=e.key.length===1?e.key.toUpperCase():e.key;
-    // Alt Gr comes as Ctrl and then Alt: wait for the second.
-    if(e.code==='ControlLeft')ctrl=setTimeout(()=>heard(code,'Ctrl'),60);else heard(code,name);
-    return;
-  }
-  if(e.isComposing)return;
-  if(e.target?.matches?.('#rebinds select')&&(e.key==='Enter'||e.key===' '||e.key==='F4'||e.altKey&&e.key==='ArrowDown')){
-    e.preventDefault();e.stopImmediatePropagation();window.SixMPad?.pick(e.target);return;
-  }
-  if(e.key!=='Escape'||document.querySelector('[role=dialog]'))return;
+  if(root.hidden||e.isComposing||e.key!=='Escape')return;
   e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)close();
 },true);
-// A browser's own list is a window of its own over the game, and goes when the
-// game takes the focus: these open inside the page instead.
-root.addEventListener('mousedown',e=>{
-  if(listening&&!(e.button===0&&e.target===$('key-'+listening.id))){
-    if(MOUSE[e.button]&&model.holdKeys?.[listening.id]){e.preventDefault();e.stopPropagation();heard(MOUSE[e.button]);return;}
-    const was=listening;listen(null);text(was.label+' stays as it was.');
-  }
-  if(e.button===0&&e.target.matches?.('select')&&!e.target.disabled&&window.SixMPad){
-    e.preventDefault();window.SixMPad.pick(e.target);
-  }
-},true);
-for(const type of ['mouseup','auxclick'])root.addEventListener(type,e=>{if(e.button===3||e.button===4)e.preventDefault();},true);
-window.addEventListener('blur',()=>{if(listening){const was=listening;listen(null);text(was.label+' stays as it was.');}});
 window.SixMPad?.bind(root,{
   preferred:()=>$(section==='voice'?'voiceTab':'controlsTab'),back:close,
   handle(action,active){
-    if(listening){
-      if(action==='back'){const was=listening;listen(null);text(was.label+' stays as it was.');}
-      return true;
-    }
     const tabs=[$('voiceTab'),$('controlsTab'),$('settingsClose')].filter(el=>!el.disabled);
     if(tabs.includes(active)&&(action==='left'||action==='right')){
       tabs[(tabs.indexOf(active)+(action==='right'?1:tabs.length-1))%tabs.length]?.focus();
       return true;
     }
     if(section==='voice'){
-      const fields=[$('talkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
+      const fields=[...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
       if(action==='up'||action==='down'){
         const i=fields.indexOf(active);
         if(i<0){if(action==='down')fields[0]?.focus();}
@@ -186,25 +120,28 @@ window.SixMPad?.bind(root,{
       return false;
     }
     if(action==='up'||action==='down'){
-      const select=[...body.querySelectorAll('.bindPick')],i=select.indexOf(active);
+      const select=[...body.querySelectorAll('select')],i=select.indexOf(active);
       if(i<0){if(action==='down')select[0]?.focus();}else if(i<2&&action==='up')$('controlsTab').focus();else if(i+(action==='down'?2:-2)>=select.length)$('bindCancel').focus();
       else {const el=select[Math.max(i%2,i+(action==='down'?2:-2))];el?.focus();el?.scrollIntoView({block:'nearest'});}
       return true;
     }
+    if(action==='secondary'&&!$('bindSave').disabled){$('bindSave').click();return true;}
     return false;
   },
 });
 Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
   show(data){
     if(!Array.isArray(data.rows)||!Array.isArray(data.keys)||!Array.isArray(data.pads))return;
-    // The page has what it saved itself; an echo changes nothing.
+    // Model echoes after save must not overwrite a player's newer unsaved draft.
     if(model&&!root.hidden)return;
-    model=data;draft=data.rows.map(r=>({...r}));pending=false;epoch++;
+    model=data;draft=data.rows.map(r=>({...r}));saved=snapshot();pending=false;epoch++;
     voiceSaved=data.voice?.current||null;
     if(voiceSaved){fill('voiceMic',50,400,data.voice.defaults.mic);fill('voiceOutput',0,200,data.voice.defaults.output);loadVoice(voiceSaved);}
-    showTalk();draw();body.scrollTop=0;selectSection(voiceSaved&&!data.controlsFirst?'voice':'controls');
+    npSaved=data.nameplates?{shown:data.nameplates.shown!==false,range:Number(data.nameplates.range||120)}:{shown:true,range:120};
+    loadNameplates(npSaved);
+    draw();body.scrollTop=0;selectSection(voiceSaved&&!data.controlsFirst?'voice':'controls');
     $(section==='voice'?'voiceTab':'controlsTab').focus();
   },
-  hide(){listen(null);model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
+  hide(){model=null;draft=[];saved=[];voiceSaved=null;npSaved=null;pending=false;epoch++;body.replaceChildren();},
 })});
 })();

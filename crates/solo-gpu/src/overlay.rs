@@ -104,7 +104,7 @@ pub(crate) fn pictures(width: i32, height: i32) -> Vec<Picture> {
         let h = (panel.rows.len() as i32 * cell.1 + 12).min(height);
         let (x, y) = match i {
             0 => (24, height / 5),
-            1 => (width - w - 24, 24),
+            1 => (width - w - 24, (height - h - 24).max(24)),
             _ => ((width - w) / 2, height - height / 8 - h),
         };
         // SAFETY: a memory context, bitmap and font made, used and deleted here.
