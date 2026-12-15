@@ -1351,3 +1351,25 @@ pub fn max_wanted(m: &Mod) -> Option<i32> {
 pub fn set_max_wanted(m: &Mod, level: i32) {
     m.call(n::SET_MAX_WANTED_LEVEL, &Args::new().int(level));
 }
+
+pub fn clear_wanted(m: &Mod, ped: Guid) {
+    m.call(n::CLEAR_PLAYER_WANTED_LEVEL, &Args::new().guid(ped));
+}
+
+pub fn set_invincible(m: &Mod, entity: Guid, on: bool) {
+    m.call(n::SET_ENTITY_INVINCIBLE, &Args::new().guid(entity).bool(on));
+}
+
+pub fn fix_and_clean_vehicle(m: &Mod, vehicle: Guid) -> bool {
+    m.call(n::SET_VEHICLE_FIXED, &Args::new().guid(vehicle));
+    m.call(n::SET_VEHICLE_DIRT_LEVEL, &Args::new().guid(vehicle).float(0.0));
+    on_ground(m, vehicle)
+}
+
+pub fn waypoint_coords(m: &Mod) -> Option<Vector3> {
+    if !m.call(n::IS_WAYPOINT_ACTIVE, &Args::new()).is_some_and(|r| r.bool()) {
+        return None;
+    }
+    let pos = m.call(n::_GET_WAYPOINT_COORDS, &Args::new())?.vector();
+    (pos.x.abs() > 0.01 || pos.y.abs() > 0.01).then_some(pos)
+}

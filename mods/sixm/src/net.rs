@@ -46,6 +46,7 @@ fn refusal_text(reason: &str) -> &str {
             "Build check failed. Update SixM and restart.",
         r if r.starts_with("protocol: refusing ") =>
             "Join data too large. Tell the host the sizes.",
+        "Wrong server password." => "Wrong server password.",
         _ => reason,
     }
 }
@@ -206,6 +207,7 @@ struct Net {
     /// The server's certificate fingerprint when joined from the list: every
     /// connection to it (tries again, rejoins) checks it.
     pin: Option<String>,
+    password: Option<String>,
     share_fluxer: bool,
 }
 
@@ -219,6 +221,7 @@ static NET: Mutex<Net> = Mutex::new(Net {
     server: None,
     retry: None,
     pin: None,
+    password: None,
     share_fluxer: false,
 });
 
@@ -289,7 +292,57 @@ pub fn sharing_fluxer() -> bool {
     net().share_fluxer
 }
 
+fn parse_sixm_link(raw: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("sixm://join/")
+        .or_else(|| trimmed.strip_prefix("SIXM://join/"))
+        .or_else(|| trimmed.strip_prefix("sixm://"))
+        .or_else(|| trimmed.strip_prefix("SIXM://"))?;
+    let (host_part, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let host = host_part.trim().trim_end_matches('/');
+    if host.is_empty() {
+        return None;
+    }
+    let mut fp = None;
+    let mut pw = None;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else { continue };
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("fp") || k.eq_ignore_ascii_case("fingerprint") {
+            fp = Some(val.to_owned());
+        } else if k.eq_ignore_ascii_case("pw") || k.eq_ignore_ascii_case("password") {
+            pw = Some(val.to_owned());
+        }
+    }
+    Some((host.to_owned(), fp, pw))
+}
+
+pub fn connect_with_password(m: &Mod, addr: &str, pin: Option<&str>, password: Option<&str>) -> Result<String, String> {
+    let (resolved_addr, resolved_pin, resolved_pw) = if let Some((h, link_fp, link_pw)) = parse_sixm_link(addr) {
+        (h, pin.map(str::to_owned).or(link_fp), password.map(str::to_owned).or(link_pw))
+    } else {
+        (addr.trim().to_owned(), pin.map(str::to_owned), password.map(str::to_owned))
+    };
+    if disconnect() {
+        CLEAR_ON_TICK.store(true, Ordering::Release);
+    }
+    {
+        let mut n = net();
+        n.pin = resolved_pin;
+        n.password = resolved_pw.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+        n.share_fluxer = false;
+    }
+    open(m, &resolved_addr)
+}
+
 pub fn connect_listed(m: &Mod, addr: &str, pin: Option<&str>, share_fluxer: bool) -> Result<String, String> {
+    if !share_fluxer && let Some((h, link_fp, link_pw)) = parse_sixm_link(addr) {
+        return connect_with_password(m, &h, pin.or(link_fp.as_deref()), link_pw.as_deref());
+    }
     if disconnect() {
         // The old receiver is gone; it can no longer deliver its disconnect event.
         CLEAR_ON_TICK.store(true, Ordering::Release);
@@ -297,6 +350,7 @@ pub fn connect_listed(m: &Mod, addr: &str, pin: Option<&str>, share_fluxer: bool
     {
         let mut n = net();
         n.pin = pin.map(str::to_owned);
+        n.password = None;
         n.share_fluxer = share_fluxer;
     }
     open(m, addr)
@@ -328,11 +382,16 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let identity = Identity::load_or_create(&m.data_dir().join("identity.key")).map_err(|e| format!("Check profile access. Keep the identity file. {e}"))?;
     let key = identity.public_hex();
     let name = name(m);
-    let (pin, share) = {
+    let (pin, password, share) = {
         let n = net();
-        (n.pin.clone(), n.share_fluxer)
+        (n.pin.clone(), n.password.clone(), n.share_fluxer)
     };
-    let client = Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share).map_err(|e| format!("Check the address and port with the host. {e}"))?;
+    let client = if password.is_some() {
+        Client::connect_with_password(addr, &name, identity, pin.as_deref(), password.as_deref())
+    } else {
+        Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share)
+    }
+    .map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
@@ -689,6 +748,7 @@ pub fn disconnect() -> bool {
         n.retry = None;
         n.progress.cancel();
         n.pin = None;
+        n.password = None;
         n.share_fluxer = false;
         n.send_gate.reset();
         puppets::unseen::reset();
@@ -1053,6 +1113,25 @@ pub fn tick(m: &Mod) {
                 m.log(&format!("npcs: traffic sharing {}", if on { "on" } else { "off" }));
             }
             if let Event::Script { name, args } = &e
+                && name == "sixm:police"
+            {
+                let on = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
+                let msg = crate::combat::set_police(m, on);
+                m.log(&msg);
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:gather"
+            {
+                let x = args.first().and_then(|v| v.as_f64()).map(|v| v as f32);
+                let y = args.get(1).and_then(|v| v.as_f64()).map(|v| v as f32);
+                let z = args.get(2).and_then(|v| v.as_f64()).map(|v| v as f32);
+                let who = args.get(3).and_then(|v| v.as_str()).unwrap_or("房主");
+                if let (Some(x), Some(y), Some(z)) = (x, y, z) {
+                    crate::tp::ask_at(x, y, z);
+                    crate::ui::notify(m, &format!("房主发起集结：正在传送至 {who}"), 4000);
+                }
+            }
+            if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"
                 && crate::crash::enabled()
             {
@@ -1350,6 +1429,22 @@ pub(crate) fn sample_clock() -> u32 {
 
 pub fn view() -> Option<larp_net::View> {
     net().client.as_ref().map(Client::view)
+}
+
+pub fn server_addr() -> Option<String> {
+    net().server.clone()
+}
+
+pub fn ping_all() -> bool {
+    let n = net();
+    let Some(c) = n.client.as_ref() else {
+        return false;
+    };
+    let ids: Vec<u32> = c.view().players.keys().copied().collect();
+    for id in ids {
+        c.ping(id);
+    }
+    true
 }
 
 pub fn players() -> String {

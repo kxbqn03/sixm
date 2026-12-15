@@ -153,6 +153,14 @@ mod script_markers;
 mod game_notice;
 mod unload_release;
 mod leftovers;
+mod who;
+#[cfg(windows)]
+mod win_input;
+#[cfg(not(windows))]
+mod win_input {
+    pub fn tick(_captured: bool) {}
+    pub fn restore_on_unload() {}
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn larp_mod_main(api: &'static larp_mod_api::Api) {
@@ -221,7 +229,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip [password]> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | who | police [on|off] | god [on|off] | heal | fixcar | clearwanted | tpwp | unfreeze | things [watch 1..60] | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | crashcam (the crash camera, kept off online) | slowtime (menus, scripts, focus and Wasted don't slow time online) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause)";
@@ -375,6 +383,7 @@ fn main(m: Mod) {
         low_fps::part(frame, "things", || things::tick(&ticker));
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "console", || console::tick(&ticker));
+        timed(&ticker, "who", || who::tick(&ticker));
         low_fps::part(frame, "voice", || net::with_client_or_none(|c| voice::tick(&ticker, c)));
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
@@ -414,6 +423,8 @@ fn main(m: Mod) {
         directory::hide();
         nui::shutdown();
         console::unload(&unloader);
+        who::close(&unloader);
+        win_input::restore_on_unload();
         menu::hide(&unloader);
         net::away(&unloader);
         net::disconnect_and_clear(&unloader);
@@ -631,7 +642,40 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
                 }
             }
         }
-        "connect" => net::connect(m, w.next().ok_or("connect <invite code, or ip[:port]>")?),
+        "connect" => {
+            let addr = w.next().ok_or("connect <invite code, or ip[:port] [password]>")?;
+            let rest: Vec<&str> = w.collect();
+            let pw = (!rest.is_empty()).then(|| rest.join(" "));
+            net::connect_with_password(m, addr, None, pw.as_deref())
+        }
+        "who" => {
+            who::toggle(m);
+            Ok(if who::is_open() { "player radar opened".into() } else { "player radar closed".into() })
+        }
+        "police" => match w.next() {
+            Some("on") => Ok(combat::set_police(m, true)),
+            Some("off") => Ok(combat::set_police(m, false)),
+            None => Ok(if combat::police_on() { "police on".into() } else { "police off".into() }),
+            _ => Err("police [on|off]".into()),
+        },
+        "god" => {
+            let target = match w.next() {
+                Some("on") => true,
+                Some("off") => false,
+                None => !combat::god_mode(),
+                _ => return Err("god [on|off]".into()),
+            };
+            let on = combat::set_god_mode(m, target)?;
+            Ok(if on { "god mode on".into() } else { "god mode off".into() })
+        }
+        "heal" => combat::heal_self(m),
+        "fixcar" => combat::fix_my_vehicle(m),
+        "clearwanted" => combat::clear_my_wanted(m),
+        "tpwp" => tp::ask_waypoint(m),
+        "unfreeze" => {
+            tp::unfreeze_now(m);
+            Ok("unfrozen player and vehicle".into())
+        }
         "autojoin" => Ok(net::set_autojoin(m, match w.next() { Some("on") => Some(true), Some("off") => Some(false), _ => None })),
         "site" => match w.next() {
             Some(url) => browse::set_site(m, url),

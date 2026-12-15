@@ -131,6 +131,9 @@ struct Combat {
     ai_damage_off_at: Option<Instant>,
     /// The game's max wanted level before we set it to 0 (put back on disconnect).
     wanted_before: Option<i32>,
+    /// Police answer crimes here: `police on` stops the wanted clamp.
+    police_on: bool,
+    god_mode: bool,
     health_trace: HealthTrace,
 }
 
@@ -157,6 +160,8 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     swings_missed: 0,
     ai_damage_off_at: None,
     wanted_before: None,
+    police_on: false,
+    god_mode: false,
     health_trace: HealthTrace { previous: None, last_logged: None },
 });
 
@@ -167,6 +172,76 @@ fn combat() -> std::sync::MutexGuard<'static, Combat> {
 /// Whether we are dead now (our state's [`flags::DEAD`]).
 pub fn dead() -> bool {
     combat().dead.is_some()
+}
+
+pub fn police_on() -> bool {
+    combat().police_on
+}
+
+pub fn god_mode() -> bool {
+    combat().god_mode
+}
+
+pub fn set_god_mode(m: &Mod, on: bool) -> Result<bool, String> {
+    if crate::story::active(m) {
+        return Err("故事模式下已禁用联机无敌开关".into());
+    }
+    combat().god_mode = on;
+    if let Some(player) = game::player_ped(m) {
+        world::set_invincible(m, player, on);
+        if let Some(car) = world::vehicle_of(m, player)
+            && world::seat_of(m, player, car) == Some(-1)
+        {
+            world::set_invincible(m, car, on);
+        }
+    }
+    Ok(on)
+}
+
+pub fn heal_self(m: &Mod) -> Result<String, String> {
+    let ped = game::player_ped(m).ok_or("当前无法获取玩家角色")?;
+    let max_hp = world::max_health(m, ped).filter(|&h| h > 0).unwrap_or(200);
+    world::set_health(m, ped, max_hp);
+    world::clear_damage(m, ped);
+    Ok(format!("已恢复满血 ({max_hp}) 并清除伤痕"))
+}
+
+pub fn fix_my_vehicle(m: &Mod) -> Result<String, String> {
+    let ped = game::player_ped(m).ok_or("当前无法获取玩家角色")?;
+    let car = world::vehicle_of(m, ped).ok_or("请先坐进或驾驶一台载具")?;
+    world::fix_and_clean_vehicle(m, car);
+    Ok("已修复清洗当前载具并扶正着地".into())
+}
+
+pub fn clear_my_wanted(m: &Mod) -> Result<String, String> {
+    let ped = game::player_ped(m).ok_or("当前无法获取玩家角色")?;
+    world::clear_wanted(m, ped);
+    Ok("已一键消除当前通缉星级".into())
+}
+
+pub fn set_police(m: &Mod, on: bool) -> String {
+    let was = {
+        let mut c = combat();
+        let was = c.police_on;
+        c.police_on = on;
+        was
+    };
+    if on {
+        if let Some(level) = combat().wanted_before.take() {
+            world::set_max_wanted(m, level);
+        }
+        "police on: crimes bring the game's own police".into()
+    } else {
+        if combat().wanted_before.is_none() {
+            let before = world::max_wanted(m).unwrap_or(5);
+            combat().wanted_before = Some(before);
+        }
+        world::set_max_wanted(m, 0);
+        format!(
+            "police off (was {}): no wanted level while online",
+            if was { "on" } else { "off" }
+        )
+    }
 }
 
 /// A new connection: the world is applied afresh.
@@ -180,6 +255,7 @@ pub fn reset() {
     c.last_hit = None;
     c.swing_edge = SwingEdge::default();
     c.ai_damage_off_at = None;
+    c.god_mode = false;
     c.health_trace = HealthTrace::default();
 }
 
@@ -768,16 +844,26 @@ fn apply_world(m: &Mod, view: &View) {
         let mut c = combat();
         if c.ai_damage_off_at.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
             c.ai_damage_off_at = Some(Instant::now());
+            let allow_police = c.police_on;
+            let god = c.god_mode;
             drop(c);
             world::ai_melee_damage(m, Some(0.0));
-            // Players are peds here: hitting one would be a crime. No
-            // wanted level while connected (the game's max is put back after).
-            if combat().wanted_before.is_none() {
-                let before = world::max_wanted(m).unwrap_or(5);
-                combat().wanted_before = Some(before);
+            // Players are peds here: hitting one would be a crime unless police is on.
+            if !allow_police {
+                if combat().wanted_before.is_none() {
+                    let before = world::max_wanted(m).unwrap_or(5);
+                    combat().wanted_before = Some(before);
+                }
+                world::set_max_wanted(m, 0);
             }
-            world::set_max_wanted(m, 0);
-
+            if god && let Some(ped) = game::player_ped(m) {
+                world::set_invincible(m, ped, true);
+                if let Some(car) = world::vehicle_of(m, ped)
+                    && world::seat_of(m, ped, car) == Some(-1)
+                {
+                    world::set_invincible(m, car, true);
+                }
+            }
         }
     }
     let Some(w) = view.world_now() else { return };

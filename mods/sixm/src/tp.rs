@@ -581,6 +581,32 @@ pub fn ask(who: &str) {
     *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = Some(who.to_owned());
 }
 
+pub fn ask_waypoint(m: &Mod) -> Result<String, String> {
+    let pos = world::waypoint_coords(m).ok_or("请先按 M 在地图上右键标一个路点")?;
+    ask_ground(pos.x, pos.y);
+    Ok(format!("正在安全传送至地图路点 ({:.0}, {:.0})", pos.x, pos.y))
+}
+
+pub fn unfreeze_now(m: &Mod) {
+    let active = held().take();
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if let Some(h) = active {
+        freeze(m, h.body.guid, false);
+        if h.me != h.body.guid {
+            freeze(m, h.me, false);
+        }
+    }
+    if let Some(me) = game::player_ped(m) {
+        freeze(m, me, false);
+        if let Some(car) = world::vehicle_of(m, me) {
+            freeze(m, car, false);
+            world::on_ground(m, car);
+        }
+    }
+}
+
 /// Does an asked teleport, and moves one under way on.
 pub fn tick(m: &Mod) {
     let asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner).take();

@@ -453,7 +453,7 @@ impl Client {
     pub fn connect_with_password(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, password: Option<&str>) -> Result<Client, Error> {
         let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
         let pw = password.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, held, false, pw), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, Some(crate::BUILD), held, false, pw), Ways::usual())
     }
 
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.

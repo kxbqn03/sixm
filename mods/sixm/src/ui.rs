@@ -99,6 +99,33 @@ pub(crate) fn runner_toggle_down() -> bool {
 }
 
 /// Hooks the game's frames, unless `no-egui.txt` says not to.
+fn load_cjk_fallback(m: &Mod, context: &egui::Context) {
+    let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    let fonts = std::path::Path::new(&windows).join("Fonts");
+    for file in ["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"] {
+        let path = fonts.join(file);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let data = egui::epaint::text::FontData::from_owned(bytes);
+            context.add_font(egui::epaint::text::FontInsert::new(
+                "sixm-cjk",
+                data,
+                vec![
+                    egui::epaint::text::InsertFontFamily {
+                        family: egui::FontFamily::Proportional,
+                        priority: egui::epaint::text::FontPriority::Lowest,
+                    },
+                    egui::epaint::text::InsertFontFamily {
+                        family: egui::FontFamily::Monospace,
+                        priority: egui::epaint::text::FontPriority::Lowest,
+                    },
+                ],
+            ));
+            m.log(&format!("ui: loaded CJK fallback font {file}"));
+            return;
+        }
+    }
+}
+
 pub fn start(m: &Mod) {
     let dir = m.data_dir();
     if dir.join("no-egui.txt").exists() {
@@ -112,6 +139,7 @@ pub fn start(m: &Mod) {
             if let Err(e) = race_hud::load_font(&context) {
                 m.log(&format!("ui: the race HUD's type: {e}; egui's own instead"));
             }
+            load_cjk_fallback(m, &context);
             *ui() = Some(Ui {
                 context,
                 typed: String::new(),

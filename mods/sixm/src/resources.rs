@@ -1422,7 +1422,7 @@ impl Runtime {
 
     fn capture_requested(&self) -> bool {
         self.shared.borrow_mut().expire_pages(crate::nui::input_generation);
-        console::is_open() || crate::menu::is_open() || crate::nui::captures_game_input()
+        console::is_open() || crate::menu::is_open() || crate::who::is_open() || crate::nui::captures_game_input()
             || self.shared.borrow().holds_input()
     }
 
@@ -1466,7 +1466,7 @@ impl Runtime {
             let mut s = self.shared.borrow_mut();
             s.expire_pages(crate::nui::input_generation);
             (
-                console_open || menu_open || nui_capture || s.holds_input(),
+                console_open || menu_open || crate::who::is_open() || nui_capture || s.holds_input(),
                 // A box under a menu (`Shared::covered`) types nothing meanwhile.
                 console_open || menu_text || (!menu_open && !nui_capture && s.typist().is_some()),
             )
@@ -1482,6 +1482,7 @@ impl Runtime {
             self.releasing.hold(std::time::Instant::now(), held_controls(m))
         };
         self.capture(m, keep);
+        crate::win_input::tick(menu_open || nui_capture || crate::who::is_open());
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         TYPING.store(
             text && !console_open && !menu_text,
