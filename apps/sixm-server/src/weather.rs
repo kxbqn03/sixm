@@ -29,6 +29,8 @@ const START: &[&str] = &["sunny", "clear", "clear", "clouds"];
 /// How long one weather holds, real minutes.
 const HOLD_MIN: u64 = 8;
 const HOLD_MAX: u64 = 20;
+/// Default smooth transition duration in seconds between weathers.
+pub const DEFAULT_TRANSITION_SECS: u64 = 60;
 
 /// Whether the cycle runs (`weather cycle`); a weather named by hand stops it.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -66,6 +68,7 @@ impl WeatherMode {
 struct WeatherConfig {
     mode: WeatherMode,
     interval_secs: Option<u64>,
+    transition_secs: Option<u64>,
     pool: Vec<&'static str>,
 }
 
@@ -74,6 +77,7 @@ impl WeatherConfig {
         Self {
             mode: WeatherMode::Random,
             interval_secs: None,
+            transition_secs: None,
             pool: Vec::new(),
         }
     }
@@ -97,7 +101,11 @@ impl WeatherConfig {
         if self.pool.is_empty() {
             return next(current, r);
         }
-        let step_targets = STEPS.iter().find(|(w, _)| *w == current).map_or(START, |(_, to)| *to);
+        let step_targets = if current == "hurricane" {
+            &["thunder", "rain"][..]
+        } else {
+            STEPS.iter().find(|(w, _)| *w == current).map_or(START, |(_, to)| *to)
+        };
         let filtered_steps: Vec<&'static str> = step_targets
             .iter()
             .copied()
@@ -182,6 +190,17 @@ fn pending(w: &larp_net::World) -> Option<u32> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// Configured smooth transition duration in milliseconds (clamped 5..=300 s, default 60 s).
+pub fn transition_ms() -> u32 {
+    let secs = CFG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .transition_secs
+        .unwrap_or(DEFAULT_TRANSITION_SECS)
+        .clamp(5, 300);
+    (secs * 1000) as u32
+}
+
 /// The world snapshot advances the monotonic anchor independently of game time.
 pub fn change(w: &mut larp_net::World, to: u32, instant: bool) {
     static EPOCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -191,7 +210,7 @@ pub fn change(w: &mut larp_net::World, to: u32, instant: bool) {
     let cut = instant || from == 0 || to == 0 || from == to;
     w.weather_segment = Some(larp_net::proto::WeatherSegment {
         epoch: *EPOCH.get_or_init(random), revision: old.map_or(1, |s| s.revision.saturating_add(1)),
-        from: if cut { to } else { from }, to, start_ms, duration_ms: if cut { 0 } else { 30_000 }, sample_ms: start_ms,
+        from: if cut { to } else { from }, to, start_ms, duration_ms: if cut { 0 } else { transition_ms() }, sample_ms: start_ms,
     });
     w.weather = to; // Legacy readers ignore the extra JSON member.
 }
@@ -215,7 +234,11 @@ fn hold(r: u64) -> Duration {
 
 /// The next weather after `now`.
 fn next(now: &str, r: u64) -> &'static str {
-    let to = STEPS.iter().find(|(w, _)| *w == now).map_or(START, |(_, to)| *to);
+    let to = if now == "hurricane" {
+        &["thunder", "rain"][..]
+    } else {
+        STEPS.iter().find(|(w, _)| *w == now).map_or(START, |(_, to)| *to)
+    };
     let name = pick(to, r);
     STEPS.iter().map(|(w, _)| *w).find(|w| *w == name).unwrap_or("clear")
 }
@@ -271,28 +294,43 @@ pub fn beat(server: &Handle) -> Option<(&'static str, World)> {
     Some((name, server.set_world(|w| { request(w, crate::joaat(name), false); })))
 }
 
-/// Immediately rolls to another weather in random/cycle mode.
+/// Smoothly rolls to another weather in random/cycle mode.
 pub fn roll_now(server: &Handle) -> (&'static str, World) {
     let _one = deciding();
-    roll_inner(server)
+    roll_inner(server, false)
 }
 
-fn roll_inner(server: &Handle) -> (&'static str, World) {
+fn roll_inner(server: &Handle, instant: bool) -> (&'static str, World) {
     ON.store(true, Ordering::Relaxed);
     let r = random();
+    let cur_world = server.world().weather;
+    let cur_name = name_of(cur_world).filter(|n| *n != "none");
     let (to, dur) = {
         let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
         cfg.mode = WeatherMode::Random;
-        let current = NOW
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .map(|(w, _)| w)
-            .unwrap_or("sunny");
-        (cfg.pick_next(current, r), cfg.hold_duration(r >> 8))
+        let current = cur_name.unwrap_or_else(|| {
+            NOW.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map(|(w, _)| w)
+                .unwrap_or("sunny")
+        });
+        let mut picked = cfg.pick_next(current, r);
+        if picked == current && cfg.pool.is_empty() {
+            let step_targets = if current == "hurricane" {
+                &["thunder", "rain"][..]
+            } else {
+                STEPS.iter().find(|(w, _)| *w == current).map_or(START, |(_, to)| *to)
+            };
+            let others: Vec<&'static str> = step_targets.iter().copied().filter(|c| *c != current).collect();
+            if !others.is_empty() {
+                picked = pick(&others, r >> 4);
+            }
+        }
+        (picked, cfg.hold_duration(r >> 8))
     };
     *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, Instant::now() + dur));
     let w = server.set_world(|w| {
-        request(w, crate::joaat(to), false);
+        request(w, crate::joaat(to), instant);
     });
     (to, w)
 }
@@ -302,12 +340,16 @@ pub fn configure_init(
     mode: Option<WeatherMode>,
     weather_arg: Option<&str>,
     interval_mins: Option<u64>,
+    transition_secs: Option<u64>,
     pool: Option<Vec<String>>,
 ) -> Result<u32, String> {
     {
         let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = interval_mins {
             cfg.interval_secs = Some(m.clamp(1, 120) * 60);
+        }
+        if let Some(s) = transition_secs {
+            cfg.transition_secs = Some(s.clamp(5, 300));
         }
         if let Some(items) = pool {
             cfg.pool = sanitize_pool(items);
@@ -337,20 +379,25 @@ pub fn configure_init(
     }
 }
 
-/// Dynamically reconfigures weather mode, fixed weather, interval, or pool at runtime.
+/// Dynamically reconfigures weather mode, fixed weather, interval, transition duration, or pool at runtime.
 pub fn configure(
     server: &Handle,
     mode: Option<WeatherMode>,
     weather_arg: Option<&str>,
     interval_mins: Option<u64>,
+    transition_secs: Option<u64>,
     pool: Option<Vec<String>>,
     roll: bool,
+    instant: bool,
 ) -> Result<World, String> {
     let _one = deciding();
     let target_mode = {
         let mut cfg = CFG.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = interval_mins {
             cfg.interval_secs = Some(m.clamp(1, 120) * 60);
+        }
+        if let Some(s) = transition_secs {
+            cfg.transition_secs = Some(s.clamp(5, 300));
         }
         if let Some(items) = pool {
             cfg.pool = sanitize_pool(items);
@@ -372,7 +419,7 @@ pub fn configure(
         WeatherMode::Native => {
             stop(WeatherMode::Native);
             Ok(server.set_world(|w| {
-                request(w, 0, false);
+                request(w, 0, true);
             }))
         }
         WeatherMode::Fixed => {
@@ -387,12 +434,12 @@ pub fn configure(
                 crate::weather_hash(raw)?
             };
             Ok(server.set_world(|w| {
-                request(w, hash, false);
+                request(w, hash, instant);
             }))
         }
         WeatherMode::Random => {
             if roll || !cycling() {
-                return Ok(roll_inner(server).1);
+                return Ok(roll_inner(server, instant).1);
             }
             if interval_mins.is_some() {
                 let dur = CFG.lock().unwrap_or_else(|e| e.into_inner()).hold_duration(random() >> 8);
@@ -421,6 +468,7 @@ pub fn status_json(current_hash: u32) -> serde_json::Value {
         0
     };
     let interval_mins = cfg.interval_secs.map_or(15, |s| (s / 60).max(1));
+    let transition_secs = cfg.transition_secs.unwrap_or(DEFAULT_TRANSITION_SECS).clamp(5, 300);
     let name = name_of(current_hash)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("0x{current_hash:08x}"));
@@ -433,6 +481,7 @@ pub fn status_json(current_hash: u32) -> serde_json::Value {
         "name": name,
         "mode": cfg.mode.as_str(),
         "interval_mins": interval_mins,
+        "transition_secs": transition_secs,
         "next_in_secs": next_in_secs,
         "pool": pool,
     })
@@ -566,6 +615,7 @@ mod tests {
         let cfg = WeatherConfig {
             mode: WeatherMode::Random,
             interval_secs: Some(600),
+            transition_secs: None,
             pool,
         };
         for r in 0..25 {
@@ -584,8 +634,12 @@ mod tests {
 #[cfg(test)]
 mod segment_tests {
     use super::*;
+    static TEST_CFG_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn no_third_type_jump_during_transition() {
+        let _g = TEST_CFG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        CFG.lock().unwrap_or_else(|e| e.into_inner()).transition_secs = None;
         let mut w=larp_net::World::default();
         let mut pending=None;
         assert!(!request_into(&mut w,1,false,&mut pending));
@@ -603,12 +657,14 @@ mod segment_tests {
     }
     #[test]
     fn cut_blend_interrupt_release_and_reacquire() {
+        let _g = TEST_CFG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        CFG.lock().unwrap_or_else(|e| e.into_inner()).transition_secs = None;
         let mut w=larp_net::World::default();
         change(&mut w,1,false);
         let first=w.weather_segment.unwrap();
         assert_eq!((first.from,first.to,first.fraction()),(1,1,1.0));
         change(&mut w,2,false);
-        w=w.advanced(Duration::from_secs(20));
+        w=w.advanced(Duration::from_secs(40));
         change(&mut w,3,false);
         let swapped=w.weather_segment.unwrap();
         assert_eq!((swapped.from,swapped.to,swapped.revision),(2,3,3));
@@ -619,5 +675,41 @@ mod segment_tests {
         assert_eq!(w.weather,0);
         change(&mut w,4,false);
         assert_eq!(w.weather_segment.unwrap().from,4);
+    }
+
+    #[test]
+    fn configure_instant_overrides_in_flight_blend() {
+        let _g = TEST_CFG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        CFG.lock().unwrap_or_else(|e| e.into_inner()).transition_secs = None;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = larp_net::server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 4,
+            ..Default::default()
+        };
+        let server = rt.block_on(larp_net::server::start(options, |_| {})).unwrap();
+        let handle = server.handle();
+        // Start an active 60s blend from sunny -> overcast.
+        let _ = configure(&handle, Some(WeatherMode::Fixed), Some("sunny"), None, None, None, false, true).unwrap();
+        let _ = configure(&handle, Some(WeatherMode::Fixed), Some("overcast"), None, None, None, false, false).unwrap();
+        assert_eq!(handle.world().weather_segment.unwrap().duration_ms, 60_000);
+
+        // Fixed + instant=true cuts immediately to rain with duration_ms == 0.
+        let fixed = configure(&handle, Some(WeatherMode::Fixed), Some("rain"), None, None, None, false, true).unwrap();
+        assert_eq!(fixed.weather, crate::joaat("rain"));
+        assert_eq!(fixed.weather_segment.unwrap().duration_ms, 0);
+
+        // Custom transition_secs=15 applies on smooth Fixed switch (instant=false) and Random + roll.
+        let smooth15 = configure(&handle, Some(WeatherMode::Fixed), Some("clear"), None, Some(15), None, false, false).unwrap();
+        assert_eq!(smooth15.weather_segment.unwrap().duration_ms, 15_000);
+        let rolled = configure(&handle, Some(WeatherMode::Random), None, None, None, None, true, true).unwrap();
+        assert_ne!(rolled.weather, 0);
+        assert_eq!(rolled.weather_segment.unwrap().duration_ms, 0);
+
+        // Direct roll_now after an immediate state is smooth by default and restores default 60s.
+        CFG.lock().unwrap_or_else(|e| e.into_inner()).transition_secs = None;
+        let _ = configure(&handle, Some(WeatherMode::Fixed), Some("sunny"), None, None, None, false, true).unwrap();
+        let (_, smooth_roll) = roll_now(&handle);
+        assert_eq!(smooth_roll.weather_segment.unwrap().duration_ms, 60_000);
     }
 }

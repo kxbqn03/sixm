@@ -304,8 +304,12 @@ fn refused(race: Option<crate::race::Lock>) -> Option<&'static str> {
 }
 
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
+/// An empty query goes to the active map waypoint.
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     if let Some(why) = refused(crate::race::current_lock()) { return Err(why.into()); }
+    if who.trim().is_empty() {
+        return ask_waypoint(m);
+    }
     let v = net::view().ok_or("not connected")?;
     let (id, notice) = target::resolve(who, &v)?;
     visit(m, &v, id, notice, false, None)
@@ -349,7 +353,6 @@ fn start(m: &Mod, to: Vector3, what: &str, probe: bool, admin: Option<&View>) ->
     if game::in_any_vehicle(m, me) != Some(false) {
         let car = world::vehicle_of(m, me).ok_or("wait for a confirmed seat")?;
         let owned = if admin.is_none() { net::view() } else { None };
-        let view = admin.or(owned.as_ref()).ok_or("not connected")?;
         let index = world::seat_of(m, me, car).ok_or("wait for a confirmed seat")?;
         if index >= 0 {
             if admin.is_some() { return Err("Get out of the car first.".into()); }
@@ -357,8 +360,12 @@ fn start(m: &Mod, to: Vector3, what: &str, probe: bool, admin: Option<&View>) ->
             *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now(), probe));
             return Ok(());
         }
-        // Leave normal enrollment/Take running until any pending grant settles.
-        route = driver(m, view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
+        route = match admin.or(owned.as_ref()) {
+            Some(view) => driver(m, view, me, car)
+                .ok_or("wait for a confirmed driver seat and car, then retry /tp")?,
+            None if admin.is_none() => Route::Solo { car, grant: None },
+            None => return Err("not connected".into()),
+        };
         if admin.is_some() && matches!(route, Route::Together(_)) {
             return Err("Let your passengers out first.".into());
         }
@@ -506,15 +513,26 @@ pub fn underway(m: &Mod, client: &Client) {
 }
 
 /// A place a server's script asked for, kept for [`tick`].
-static PLACE: Mutex<Option<(Vector3, bool)>> = Mutex::new(None);
+static PLACE: Mutex<Option<(Vector3, bool, Instant)>> = Mutex::new(None);
+
+const PLACE_RETRY_BUDGET: Duration = Duration::from_secs(12);
+
+fn is_transient_start_refusal(err: &str) -> bool {
+    matches!(
+        err,
+        "cannot move safely" | WAIT_GROUND | "no player" | "no departure state"
+    )
+}
 
 pub fn ask_at(x: f32, y: f32, z: f32) {
-    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, z), false));
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((Vector3::new(x, y, z), false, Instant::now()));
 }
 
 // Keep the map's untrusted z out of both streaming and placement.
 pub(crate) fn ask_ground(x: f32, y: f32) {
-    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, 0.), true));
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((Vector3::new(x, y, 0.), true, Instant::now()));
 }
 
 /// The ground below something at height `z` that reads `height` above it.
@@ -581,8 +599,23 @@ pub fn ask(who: &str) {
     *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = Some(who.to_owned());
 }
 
+fn step_probe_height(here_z: f32, hang_z: f32) -> f32 {
+    if (here_z - hang_z).abs() < 1.0 && here_z > LOW + 1.0 {
+        LOW
+    } else {
+        hang_z
+    }
+}
+
 pub fn ask_waypoint(m: &Mod) -> Result<String, String> {
-    let pos = world::waypoint_coords(m).ok_or("请先按 M 在地图上右键标一个路点")?;
+    if let Some(why) = refused(crate::race::current_lock()) {
+        return Err(why.into());
+    }
+    if busy() {
+        return Err("正在传送中，请稍候完成".into());
+    }
+    let pos = world::waypoint_coords(m).ok_or("请先按 M 打开地图右键标一个路点（关闭地图后再试）")?;
+    m.log(&format!("tp: waypoint queued ({:.1}, {:.1}, {:.1})", pos.x, pos.y, pos.z));
     ask_ground(pos.x, pos.y);
     Ok(format!("正在安全传送至地图路点 ({:.0}, {:.0})", pos.x, pos.y))
 }
@@ -617,10 +650,18 @@ pub fn tick(m: &Mod) {
         }
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some((to, probe)) = place
+    if let Some((to, probe, requested_at)) = place
         && let Err(e) = start(m, to, "a place", probe, None)
     {
-        crate::ui::notify(&m, &e, 4000);
+        if is_transient_start_refusal(&e) && requested_at.elapsed() < PLACE_RETRY_BUDGET {
+            let mut slot = PLACE.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some((to, probe, requested_at));
+            }
+        } else {
+            m.log(&format!("tp: start refused: {e}"));
+            crate::ui::notify(&m, &format!("传送未启动：{e}"), 4500);
+        }
     }
     let exit = EXIT.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some((me, car, to, since, probe)) = exit {
@@ -650,7 +691,11 @@ fn valid(m: &Mod, h: &Held) -> bool {
         return false;
     }
     if h.route == Route::Foot { return game::in_any_vehicle(m, h.me) == Some(false); }
-    let Some(v) = net::view() else { return false };
+    let Some(v) = net::view() else {
+        return matches!(h.route, Route::Solo { car, grant: None }
+            if world::vehicle_of(m, h.me) == Some(car)
+            && world::seat_occupant(m, car, -1) == Some(Some(h.me)));
+    };
     if let Route::Solo { car, .. } = h.route {
         return driver(m, &v, h.me, car) == Some(h.route);
     }
@@ -722,10 +767,15 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
         Stage::Probing => {
             let g = h.body.guid;
             let Some(here) = game::coords(m, g).filter(|p| close(Some(*p), h.hover)) else { return !finish(m, h, true) };
-            let ground = altitude(m, g).and_then(|height| ground_below(here.z, height));
+            let ground = altitude(m, g)
+                .and_then(|height| ground_below(here.z, height))
+                .or_else(|| world::ground_z_at(m, h.to.x, h.to.y, here.z));
             match look(here.z, ground, &mut h.seen, Instant::now(), elapsed) {
                 Look::Wait => return true,
-                Look::Hang(z) => (Stage::Probing, Vector3::new(h.to.x, h.to.y, z)),
+                Look::Hang(z) => {
+                    let next_z = step_probe_height(here.z, z);
+                    (Stage::Probing, Vector3::new(h.to.x, h.to.y, next_z))
+                }
                 Look::Land(ground) if ground < -1.5 => {
                     crate::ui::notify(m, "Your marker is in the water. Set it on land.", 5000);
                     return !finish(m, h, true);
@@ -1114,5 +1164,22 @@ mod tests {
         assert_eq!(refused(None), None);
         let race = crate::race::lock(12, 0, None, true).unwrap();
         assert_eq!(refused(Some(race)), Some("You can't teleport during a race."));
+    }
+
+    #[test]
+    fn probe_steps_down_from_mid_to_low_when_ground_missing() {
+        assert_eq!(step_probe_height(MID, MID), LOW);
+        assert_eq!(step_probe_height(MID, 84.0), 84.0);
+        assert_eq!(step_probe_height(LOW, MID), MID);
+    }
+
+    #[test]
+    fn transient_start_refusals_are_retried_and_permanent_ones_are_not() {
+        assert!(is_transient_start_refusal("cannot move safely"));
+        assert!(is_transient_start_refusal(WAIT_GROUND));
+        assert!(is_transient_start_refusal("no player"));
+        assert!(is_transient_start_refusal("no departure state"));
+        assert!(!is_transient_start_refusal("still teleporting"));
+        assert!(!is_transient_start_refusal("You can't teleport during a race."));
     }
 }

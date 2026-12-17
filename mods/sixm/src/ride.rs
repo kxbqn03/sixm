@@ -1323,14 +1323,128 @@ pub fn tick(m: &Mod) {
     advance_pending_warp(m);
     release_entry_override(m);
     guard_driver_seat(m);
+    maybe_hint_nearby_ride(m);
     // Asked for only while it can run: so its button is kept from the game
     // only then (`keys::kept_from_game`).
     if !crate::resources::holding_input() && keys::pressed(m, keys::Action::Ride) {
         match get_in(m) {
-            Ok(done) => crate::ui::notify(&m, &done, 2000),
+            Ok(done) => crate::ui::notify(&m, &done, 2500),
             Err(e) => crate::ui::notify(&m, &e, 3000),
         }
     }
+}
+
+fn maybe_hint_nearby_ride(m: &Mod) {
+    static HINT_STATE: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+    if crate::resources::holding_input()
+        || crate::menu::is_open()
+        || crate::console::is_open()
+        || crate::who::is_open()
+    {
+        return;
+    }
+    let now = Instant::now();
+    {
+        let mut st = HINT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if st.0.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(300)) {
+            return;
+        }
+        st.0 = Some(now);
+        if st.1.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(3)) {
+            return;
+        }
+    }
+    let Some(view) = net::view() else { return };
+    let Some(me) = game::player_ped(m) else { return };
+    if world::vehicle_of(m, me).is_some() {
+        return;
+    }
+    if nearby_ride_available(m, me, &view) {
+        let key = keys::name(m, keys::Action::Ride);
+        crate::ui::notify(
+            m,
+            &format!("靠近好友载具：按 [{key}] 乘坐副驾（连按两次直接上车）"),
+            2800,
+        );
+        HINT_STATE.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(now);
+    }
+}
+
+fn eligible_vehicles(m: &Mod, view: &View) -> Vec<Guid> {
+    let mut eligible: Vec<_> = puppets::player_vehicles()
+        .into_iter()
+        .filter_map(|(pid, car)| {
+            let (s, seen) = view.states.get(&pid)?;
+            (Some(pid) != view.id
+                && view.players.contains_key(&pid)
+                && seen.elapsed() < EXCL_TIMEOUT
+                && s.seat_parent == 0
+                && s.flags & flags::IN_VEHICLE != 0
+                && s.seat == -1
+                && world::model_of(m, car) == Some(s.vehicle))
+            .then_some(car)
+        })
+        .collect();
+    for (owner, car, model) in objects::vehicles(view) {
+        if world::model_of(m, car) != Some(model) {
+            continue;
+        }
+        // A driver can arrive before ownership changes. Never infer this from
+        // proximity, matching models or an arbitrary local traffic driver.
+        let Some(id) = objects::object_id_for_vehicle(car) else {
+            continue;
+        };
+        let driven = view.states.iter().any(|(&pid, (st, seen))| {
+            Some(pid) != view.id
+                && view.players.contains_key(&pid)
+                && seen.elapsed() < Duration::from_secs(2)
+                && st.seat_parent == id
+                && st.vehicle == model
+                && st.seat == -1
+                && st.flags & flags::IN_VEHICLE != 0
+        });
+        if eligible_owner(view.id, owner, driven) {
+            eligible.push(car);
+        }
+    }
+    eligible
+}
+
+fn vehicle_reach_distance(m: &Mod, here: Vector3, car: Guid, model: u64) -> Option<(f32, f32, f32)> {
+    let at = game::coords(m, car)?;
+    let centre = at.distance(here);
+    if !centre.is_finite() || centre > 100. {
+        return None;
+    }
+    let delta = Vector3::new(here.x - at.x, here.y - at.y, here.z - at.z);
+    let (dist, len) = bounds(m, model)
+        .zip(world::heading(m, car))
+        .filter(|(_, h)| h.is_finite())
+        .map_or((centre, -1.), |((lo, hi), h)| (gap(delta, h, &lo, &hi), hi[1] - lo[1]));
+    Some((dist, centre, len))
+}
+
+fn nearby_ride_available(m: &Mod, me: Guid, view: &View) -> bool {
+    let eligible = eligible_vehicles(m, view);
+    if eligible.is_empty() {
+        return false;
+    }
+    let Some(here) = game::coords(m, me) else {
+        return false;
+    };
+    for car in eligible {
+        let Some(model) = world::model_of(m, car) else {
+            continue;
+        };
+        let Some((dist, centre, _)) = vehicle_reach_distance(m, here, car, model) else {
+            continue;
+        };
+        let kind = flight::kind(m, model);
+        if reachable(dist, centre, kind) && seat_result(m, car, 0).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 fn bounds(m: &Mod, model: u64) -> Option<([f32; 8], [f32; 8])> {
@@ -1360,67 +1474,44 @@ fn eligible_owner(local: Option<u32>, owner: u32, remote_driver: bool) -> bool {
 }
 
 fn beside(m: &Mod, me: Guid, view: &View) -> Result<(Guid, flight::Kind, bool), String> {
-    let here = game::coords(m, me).ok_or("player position unavailable")?;
-    let mut eligible: Vec<_> = puppets::player_vehicles().into_iter().filter_map(|(pid, car)| {
-        let (s, seen) = view.states.get(&pid)?;
-        (Some(pid) != view.id && view.players.contains_key(&pid) && seen.elapsed() < EXCL_TIMEOUT
-            && s.seat_parent == 0 && s.flags & flags::IN_VEHICLE != 0 && s.seat == -1
-            && world::model_of(m, car) == Some(s.vehicle)).then_some(car)
-    }).collect();
-    for (owner, car, model) in objects::vehicles(view) {
-        if world::model_of(m, car) != Some(model) { continue; }
-        // A driver can arrive before ownership changes. Never infer this from
-        // proximity, matching models or an arbitrary local traffic driver.
-        let Some(id) = objects::object_id_for_vehicle(car) else { continue };
-        let driven = view.states.iter().any(|(&pid, (st, seen))| {
-                Some(pid) != view.id && view.players.contains_key(&pid)
-                    && seen.elapsed() < Duration::from_secs(2) && st.seat_parent == id
-                    && st.vehicle == model && st.seat == -1 && st.flags & flags::IN_VEHICLE != 0
-            });
-        if eligible_owner(view.id, owner, driven) { eligible.push(car); }
-    }
+    let here = game::coords(m, me).ok_or("无法读取当前玩家坐标")?;
+    let eligible = eligible_vehicles(m, view);
     // The ambient pool can veto boarding through another car, never grant it.
     let mut cars = crate::pool::vehicles().unwrap_or_default();
     cars.extend_from_slice(&eligible);
     cars.sort_unstable_by_key(|g| (g.high, g.low));
     cars.dedup();
     let nearest = cars.into_iter().filter_map(|g| {
-        let at = game::coords(m, g)?;
-        let centre = at.distance(here);
-        if !centre.is_finite() || centre > 100. { return None; }
         let model = world::model_of(m, g)?;
-        let delta = Vector3::new(here.x-at.x, here.y-at.y, here.z-at.z);
-        let (dist, len) = bounds(m, model).zip(world::heading(m, g))
-            .filter(|(_, h)| h.is_finite()).map_or((centre, -1.), |((lo, hi), h)|
-                (gap(delta, h, &lo, &hi), hi[1]-lo[1]));
+        let (dist, centre, len) = vehicle_reach_distance(m, here, g, model)?;
         Some((dist, centre, g, model, len))
     }).min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let Some((dist, centre, car, model, len)) = nearest else {
-        return Err(refused("no_copy", -1., -1., "no player vehicle here yet"));
+        return Err(refused("no_copy", -1., -1., "附近暂无已同步的好友载具"));
     };
     if !eligible.contains(&car) {
-        return Err(refused("not_player", dist, len, "this vehicle isn't a player's or isn't synced yet"));
+        return Err(refused("not_player", dist, len, "该载具不是好友车辆或尚未同步完成"));
     }
     let kind = flight::kind(m, model);
     let long = kind == flight::Kind::Ground && len >= 7.;
     if !reachable(dist, centre, kind) {
-        return Err(refused("too_far", dist, len, if long { "too far from the bus" } else { "too far from the vehicle" }));
+        return Err(refused("too_far", dist, len, if long { "离好友大型载具太远，请靠近后再按副驾键" } else { "离好友载具太远，请靠近后再按副驾键" }));
     }
     Ok((car, kind, long || dist == 0. || world::passenger_seats(m, car) > 5))
 }
 
 /// `ride`.
 pub fn get_in(m: &Mod) -> Result<String, String> {
-    if !crate::story::free(m) { return Err("use normal vehicle entry in story".into()); }
-    if crate::tp::busy() { return Err("still teleporting".into()); }
-    let view = net::view().ok_or("not connected")?;
-    let me = game::player_ped(m).ok_or("no player")?;
+    if !crate::story::free(m) { return Err("故事模式请直接按 F 上车".into()); }
+    if crate::tp::busy() { return Err("正在传送中，请稍候".into()); }
+    let view = net::view().ok_or("尚未加入联机房间")?;
+    let me = game::player_ped(m).ok_or("未找到当前玩家角色")?;
     if let Some(car) = world::vehicle_of(m, me) {
-        let seat = world::seat_of(m, me, car).filter(|s| *s >= 0).ok_or("already in a vehicle")?;
-        if ride_state().exit.is_some() { return Err("exit already requested".into()); }
-        step_out(m, car, me, seat.into()).ok_or("wait for a safe stop or use normal exit")?;
+        let seat = world::seat_of(m, me, car).filter(|s| *s >= 0).ok_or("当前已在驾驶位/载具内")?;
+        if ride_state().exit.is_some() { return Err("已请求下车，请稍候".into()); }
+        step_out(m, car, me, seat.into()).ok_or("请等车辆减速停稳，或直接按 F 下车")?;
         ride_state().pending = None;
-        return Ok("exit requested".into());
+        return Ok("已请求下车".into());
     }
     let (car, kind, direct) = beside(m, me, &view)?;
     let (seat, driver) = claim_seat(m, me, car).map_err(|(reason, message)| {
@@ -1437,6 +1528,7 @@ pub fn get_in(m: &Mod) -> Result<String, String> {
     let now = Instant::now();
     let double_press = is_double_press(ride_state().last_press, car, now);
 
+    let key_name = keys::name(m, keys::Action::Ride);
     match decide_entry_mode(local_story, driver_story, kind, direct || double_press) {
         EntryMode::DirectWarp => {
             ride_state().last_press = None;
@@ -1466,13 +1558,14 @@ pub fn get_in(m: &Mod) -> Result<String, String> {
                     retries_left: WARP_RETRY_TICKS,
                 });
             }
+            return Ok(format!("已坐上好友副驾（下车按 {key_name} 或 F）"));
         }
         EntryMode::NativeEnter => {
             ride_state().last_press = Some((car, now));
             world::board(m, me, car, seat);
         }
     }
-    Ok("riding along".into())
+    Ok(format!("正在乘坐好友副驾（再按一次 {key_name} 可秒进，下车按 {key_name} 或 F）"))
 }
 
 #[cfg(test)]

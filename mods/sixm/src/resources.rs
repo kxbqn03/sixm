@@ -1579,9 +1579,10 @@ impl Runtime {
             crate::menu::open_rebinds(m,name.eq_ignore_ascii_case("rebinds"));
             return;
         }
-        if name.eq_ignore_ascii_case("tp") && !self.takes_tp() {
+        if (name.eq_ignore_ascii_case("tp") || name.eq_ignore_ascii_case("tpwp")) && !self.takes_tp() {
             // Not now: the connection is locked while resources run.
-            crate::tp::ask(&args.join(" "));
+            let target = if name.eq_ignore_ascii_case("tpwp") { String::new() } else { args.join(" ") };
+            crate::tp::ask(&target);
             return;
         }
         let me = self.shared.borrow().me.as_ref().map_or(0, |(id, _)| *id);

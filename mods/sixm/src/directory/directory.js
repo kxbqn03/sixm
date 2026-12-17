@@ -525,7 +525,7 @@ $('roomGod').onclick = () => void action('room-god').then(res => {
   }
   if (res?.msg) txt('roomStatus', res.msg);
 });
-$('roomTpWp').onclick = () => void action('room-tp-waypoint');
+$('roomTpWp').onclick = () => void action('room-tp-waypoint').then(res => { if (res?.msg) txt('roomStatus', res.msg); });
 if ($('roomUnfreeze')) $('roomUnfreeze').onclick = () => void action('room-unfreeze');
 if ($('roomRace')) $('roomRace').onclick = () => void action('room-race');
 if ($('roomWeapon')) $('roomWeapon').onclick = () => void action('room-weapon');

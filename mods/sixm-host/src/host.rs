@@ -42,10 +42,61 @@ pub(crate) fn run(module: usize) {
     }
 }
 
-/// Prefer the packaged layout, while accepting both DLLs in Neo's mods folder.
+static EMBEDDED_CLIENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sixm-embedded.dll"));
+
+/// Cache root for self-extracting single-file `sixm_host.dll` builds.
+fn embedded_cache_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("larp")
+        .join("cache")
+}
+
+/// Writes `bytes` idempotently into a content-addressed cache directory so
+/// `sixm_host.dll` can operate as a self-contained single-DLL mod.
+fn extract_embedded_client(bytes: &[u8], cache_root: &Path) -> Result<PathBuf, String> {
+    let hash = blake3::hash(bytes);
+    let hex = hash.to_hex();
+    let short = &hex[..16];
+    let folder = cache_root.join("embedded-sixm").join(short);
+    let target = folder.join("sixm.dll");
+    if std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && std::fs::read(&target).is_ok_and(|existing| blake3::hash(&existing) == hash)
+    {
+        return Ok(folder);
+    }
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("create embedded SixM folder {}: {e}", folder.display()))?;
+    let tmp = folder.join(format!("sixm.dll.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("write embedded SixM client {}: {e}", tmp.display())
+    })?;
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let valid = std::fs::read(&target).is_ok_and(|existing| blake3::hash(&existing) == hash);
+        let _ = std::fs::remove_file(&tmp);
+        if valid {
+            return Ok(folder);
+        }
+        return Err(format!("install embedded SixM client {}: {e}", target.display()));
+    }
+    Ok(folder)
+}
+
+/// Prefer `SIXM_CLIENT_DLL`, then any embedded single-file client payload, and
+/// finally the packaged `sixm/` or flat `mods/` layout on disk.
 fn client_folder(dir: &Path) -> Result<PathBuf, String> {
+    client_folder_from(dir, EMBEDDED_CLIENT, &embedded_cache_root())
+}
+
+fn client_folder_from(dir: &Path, embedded: &[u8], cache_root: &Path) -> Result<PathBuf, String> {
     if let Some(client) = std::env::var_os("SIXM_CLIENT_DLL") {
         return explicit_client_folder(Path::new(&client));
+    }
+    if !embedded.is_empty() {
+        tracing::info!("host: using embedded single-file SixM client");
+        return extract_embedded_client(embedded, cache_root);
     }
     let nested = dir.join("sixm");
     if nested.join("sixm.dll").is_file() {
@@ -123,19 +174,49 @@ mod tests {
     #[test]
     fn client_layouts_and_missing_client_are_distinguished() {
         let dir = std::env::temp_dir().join(format!("sixm-layout-test-{}", std::process::id()));
+        let cache = dir.join("cache");
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sixm")).unwrap();
-        assert!(client_folder(&dir).unwrap_err().contains("SixM client missing"));
+        assert!(client_folder_from(&dir, &[], &cache).unwrap_err().contains("SixM client missing"));
         std::fs::write(dir.join("sixm.dll"), []).unwrap();
-        assert_eq!(client_folder(&dir).unwrap(), dir);
+        assert_eq!(client_folder_from(&dir, &[], &cache).unwrap(), dir);
         std::fs::write(dir.join("sixm/sixm.dll"), []).unwrap();
-        assert_eq!(client_folder(&dir).unwrap(), dir.join("sixm"));
+        assert_eq!(client_folder_from(&dir, &[], &cache).unwrap(), dir.join("sixm"));
         assert_eq!(explicit_client_folder(&dir.join("sixm.dll")).unwrap(), dir);
         assert!(explicit_client_folder(Path::new("sixm.dll")).is_err());
         assert!(explicit_client_folder(&dir.join("missing/sixm.dll")).is_err());
-        std::fs::remove_file(dir.join("sixm/sixm.dll")).unwrap();
-        std::fs::remove_file(dir.join("sixm.dll")).unwrap();
-        std::fs::remove_dir(dir.join("sixm")).unwrap();
-        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn embedded_client_extracts_idempotently_and_wins_over_stale_folder() {
+        let dir = std::env::temp_dir().join(format!("sixm-embed-test-{}", std::process::id()));
+        let cache = dir.join("cache");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sixm")).unwrap();
+        std::fs::write(dir.join("sixm/sixm.dll"), b"stale-disk-client").unwrap();
+
+        let payload_a = b"MZ-embedded-client-payload-A";
+        let folder_a1 = client_folder_from(&dir, payload_a, &cache).unwrap();
+        assert!(folder_a1.starts_with(cache.join("embedded-sixm")));
+        assert_eq!(std::fs::read(folder_a1.join("sixm.dll")).unwrap(), payload_a);
+        let leftovers: Vec<_> = std::fs::read_dir(&folder_a1)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary staging file remained: {leftovers:?}");
+
+        let folder_a2 = client_folder_from(&dir, payload_a, &cache).unwrap();
+        assert_eq!(folder_a1, folder_a2);
+        assert_eq!(std::fs::read(folder_a2.join("sixm.dll")).unwrap(), payload_a);
+
+        let payload_b = b"MZ-embedded-client-payload-B";
+        let folder_b = client_folder_from(&dir, payload_b, &cache).unwrap();
+        assert_ne!(folder_a1, folder_b);
+        assert_eq!(std::fs::read(folder_b.join("sixm.dll")).unwrap(), payload_b);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

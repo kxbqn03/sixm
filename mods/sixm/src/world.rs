@@ -1190,10 +1190,23 @@ pub fn stop_clock(m: &Mod) {
     m.call(n::PAUSE_CLOCK, &Args::new().bool(true).int(0));
 }
 
+/// Maps legacy GTA V / FiveM weather hashes (`extrasunny`, `foggy`, `smog`, `clearing`, `thunderstorm`)
+/// onto the canonical GTA 6 weather selectors accepted by the game engine.
+pub(crate) fn normalize_weather_hash(hash: u32) -> u32 {
+    match hash {
+        0x97aa0a79 => 0x614a1f91, // extrasunny -> sunny
+        0xae737644 | 0x10dcf4b5 => 0xd61bde01, // foggy / smog -> fog
+        0x6db1a50d => 0x995c7f44, // clearing -> drizzle
+        0x7c1c4a13 => 0xb677829f, // thunderstorm -> thunder
+        other => other,
+    }
+}
+
 /// Sets the weather now and holds it (`SET_WEATHER_TYPE`, title+0x3E920D0:
 /// the type's hash, three bools, the transition time, two bools); 0 lets
 /// the game's own weather go on.
 pub fn set_weather(m: &Mod, hash: u32) {
+    let hash = normalize_weather_hash(hash);
     if hash == 0 {
         m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(false));
         m.call(n::CLEAR_OVERRIDE_WEATHER, &Args::new());
@@ -1202,6 +1215,28 @@ pub fn set_weather(m: &Mod, hash: u32) {
     }
     m.call(n::SET_WEATHER_TYPE, &Args::new().hash(hash).bool(true).bool(true).bool(true).float(0.0).bool(false).bool(false));
     m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(true));
+}
+
+/// Transitions smoothly from the current weather into `hash` over `transition_secs`
+/// seconds using `SET_WEATHER_TYPE`'s native transition timer (unfrozen while moving).
+pub fn set_weather_over_time(m: &Mod, hash: u32, transition_secs: f32) {
+    let hash = normalize_weather_hash(hash);
+    if hash == 0 || !transition_secs.is_finite() || transition_secs <= 0.1 {
+        set_weather(m, hash);
+        return;
+    }
+    m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(false));
+    m.call(
+        n::SET_WEATHER_TYPE,
+        &Args::new()
+            .hash(hash)
+            .bool(true)
+            .bool(true)
+            .bool(true)
+            .float(transition_secs)
+            .bool(false)
+            .bool(false),
+    );
 }
 
 /// The getter returns canonical keys, not script selectors. Its three outputs
@@ -1213,11 +1248,14 @@ pub(crate) fn weather_pair(m: &Mod) -> Option<(u32, u32, f32)> {
 }
 
 pub(crate) fn set_weather_pair(m: &Mod, a: u32, b: u32, f: f32) -> bool {
+    let a = normalize_weather_hash(a);
+    let b = normalize_weather_hash(b);
     // Selectors in, not runtime row indices; freeze keeps our sampled fraction.
     m.call(n::SET_CURR_WEATHER_STATE, &Args::new().hash(a).hash(b).float(f).bool(true)).is_some()
 }
 
 pub(crate) fn weather_index(selector: u32) -> Option<usize> {
+    let selector = normalize_weather_hash(selector);
     [0x614a1f91, 0x36a83d84, 0x30fdaf5c, 0xbb898d2d, 0xd61bde01, 0x995c7f44, 0x54a69840, 0xb677829f, 0x320d0951]
         .iter().position(|&key| key == selector)
 }
@@ -1225,6 +1263,7 @@ pub(crate) fn weather_index(selector: u32) -> Option<usize> {
 /// Resolve an endpoint through the working instant path once per connection.
 /// Do both in the same game tick, before presenting the requested mixture.
 pub(crate) fn weather_key(m: &Mod, selector: u32) -> Option<u32> {
+    let selector = normalize_weather_hash(selector);
     set_weather(m, selector);
     let (a,b,_) = weather_pair(m)?;
     (a == b).then_some(a)
@@ -1367,9 +1406,52 @@ pub fn fix_and_clean_vehicle(m: &Mod, vehicle: Guid) -> bool {
 }
 
 pub fn waypoint_coords(m: &Mod) -> Option<Vector3> {
-    if !m.call(n::IS_WAYPOINT_ACTIVE, &Args::new()).is_some_and(|r| r.bool()) {
-        return None;
+    let active = m.call(n::IS_WAYPOINT_ACTIVE, &Args::new()).map(|r| r.int());
+    let pos = m.call(n::_GET_WAYPOINT_COORDS, &Args::new()).map(|r| r.vector());
+    let valid = if active == Some(1) {
+        pos.filter(|p| {
+            [p.x, p.y, p.z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0)
+                && (p.x.abs() > 0.01 || p.y.abs() > 0.01)
+        })
+    } else {
+        None
+    };
+    if valid.is_none() {
+        m.log(&format!("tp: waypoint_coords none (active={active:?}, raw={pos:?})"));
     }
-    let pos = m.call(n::_GET_WAYPOINT_COORDS, &Args::new())?.vector();
-    (pos.x.abs() > 0.01 || pos.y.abs() > 0.01).then_some(pos)
+    valid
+}
+
+/// Queries ground Z at `(x, y)` below `from_z` via `GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`.
+pub(crate) fn ground_z_at(m: &Mod, x: f32, y: f32, from_z: f32) -> Option<f32> {
+    let mut z = [f32::NAN; 8];
+    let mut normal = [0.0f32; 8];
+    let from = Vector3::new(x, y, from_z);
+    let found = m
+        .call(
+            n::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,
+            &Args::new().vector(from).ptr(z.as_mut_ptr()).ptr(normal.as_mut_ptr()),
+        )?
+        .bool();
+    (found
+        && z[0].is_finite()
+        && z[0].abs() > 0.05
+        && z[0].abs() < 600.0
+        && (from_z - z[0]).abs() >= 0.1)
+        .then_some(z[0])
+}
+
+#[cfg(test)]
+mod weather_and_waypoint_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_gta5_weathers_normalize_to_valid_gta6_selectors() {
+        for legacy in [0x97aa0a79u32, 0xae737644, 0x10dcf4b5, 0x6db1a50d, 0x7c1c4a13] {
+            let norm = normalize_weather_hash(legacy);
+            assert!(weather_index(norm).is_some(), "legacy {legacy:#010x} -> {norm:#010x} not in GTA 6 table");
+        }
+        assert_eq!(normalize_weather_hash(0), 0);
+        assert_eq!(normalize_weather_hash(0x54a69840), 0x54a69840);
+    }
 }

@@ -915,19 +915,20 @@ fn joaat_lower(name: &str) -> u32 {
 }
 
 fn world_weather_label(hash: u32) -> String {
+    let hash = world::normalize_weather_hash(hash);
     if hash == 0 {
         return "本体自由随机".to_owned();
     }
     const KNOWN: &[(&str, &str)] = &[
-        ("extrasunny", "艳阳天"),
+        ("sunny", "艳阳天"),
         ("clear", "晴朗"),
         ("clouds", "多云"),
         ("overcast", "阴天"),
-        ("clearing", "雨后放晴"),
-        ("foggy", "大雾"),
-        ("smog", "薄霾"),
+        ("fog", "大雾"),
+        ("drizzle", "细雨/放晴"),
         ("rain", "阵雨"),
         ("thunder", "雷暴"),
+        ("hurricane", "飓风"),
     ];
     for &(name, zh) in KNOWN {
         if joaat_lower(name) == hash {
@@ -1248,11 +1249,18 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                         json!({"ok":true, "godMode": on, "msg": msg})
                     })
                 }
-                "room-tp-waypoint" => crate::tp::ask_waypoint(m).map(|msg| {
-                    close_now = true;
-                    m.notify(&format!("sixm：{msg}"), 4000);
-                    json!({"ok":true, "msg": msg})
-                }),
+                "room-tp-waypoint" => match crate::tp::ask_waypoint(m) {
+                    Ok(msg) => {
+                        close_now = true;
+                        m.notify(&format!("sixm：{msg}"), 4000);
+                        Ok(json!({"ok":true, "msg": msg}))
+                    }
+                    Err(e) => {
+                        m.log(&format!("menu: room-tp-waypoint failed: {e}"));
+                        m.notify(&format!("sixm：{e}"), 4000);
+                        Err(e)
+                    }
+                },
                 "room-unfreeze" => {
                     crate::tp::unfreeze_now(m);
                     close_now = true;

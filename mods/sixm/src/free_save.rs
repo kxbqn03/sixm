@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -113,6 +114,7 @@ static INSIDE: AtomicU32 = AtomicU32::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static MOD: Mutex<Option<Mod>> = Mutex::new(None);
+static DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// The save interface itself.
 static THIS: AtomicUsize = AtomicUsize::new(0);
 
@@ -186,6 +188,18 @@ struct Opened {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn resolve_data_dir(cached: Option<&Path>, fallback: impl FnOnce() -> PathBuf) -> PathBuf {
+    if let Some(dir) = cached.filter(|p| !p.as_os_str().is_empty()) {
+        return dir.to_path_buf();
+    }
+    fallback()
+}
+
+fn data_dir(m: &Mod) -> PathBuf {
+    let cached = lock(&DATA_DIR).clone();
+    resolve_data_dir(cached.as_deref(), || m.data_dir())
 }
 
 fn log(text: &str) {
@@ -428,7 +442,7 @@ extern "system" fn update(this: This, container: Handle, display: *const c_char,
     } else if to.as_c_str() == OURS && hr >= 0 {
         READY.store(1, Ordering::Release);
         if FROM_OWN.swap(false, Ordering::AcqRel) {
-            let _ = std::fs::remove_file(m.data_dir().join(NEXT_FILE));
+            let _ = std::fs::remove_file(data_dir(&m).join(NEXT_FILE));
         }
     }
     hr
@@ -487,7 +501,7 @@ fn ready(m: &Mod, load: bool) -> bool {
     }
     let this = THIS.load(Ordering::Acquire) as This;
     let provider = PROVIDER.load(Ordering::Acquire) as Handle;
-    let next_file = m.data_dir().join(NEXT_FILE);
+    let next_file = data_dir(m).join(NEXT_FILE);
     let next = std::fs::read_to_string(&next_file).unwrap_or_default();
     let waits = LOADS.load(Ordering::Acquire);
     let loads = load && waits;
@@ -527,7 +541,7 @@ fn ready(m: &Mod, load: bool) -> bool {
 
 /// The save free roam starts from, if there is a whole one.
 fn start_from(m: &Mod) -> Option<Vec<u8>> {
-    let save = std::fs::read(m.data_dir().join(FILE)).unwrap_or_else(|_| BUILT_IN.to_vec());
+    let save = std::fs::read(data_dir(m).join(FILE)).unwrap_or_else(|_| BUILT_IN.to_vec());
     whole(&save).then_some(save)
 }
 
@@ -678,14 +692,34 @@ fn restore() -> bool {
     true
 }
 
+/// Skip container-level `SIXM0015` redirection only when an external launcher
+/// (such as `SixM-Pro-Client`) already isolates the entire save tree under a
+/// `data-online` directory, or when explicitly opted out via `SIXM_SKIP_FREE_SAVE=1`.
+/// Stock `vodka-launcher.exe` sets `LARP_DATA_DIR=...\VODKA\data` (the
+/// single-player directory), so `free_save` MUST stay active there.
+fn should_skip_free_save(data_dir: Option<&std::ffi::OsStr>, skip_env: Option<&std::ffi::OsStr>) -> bool {
+    if skip_env.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        return true;
+    }
+    data_dir.is_some_and(|dir| {
+        std::path::Path::new(dir)
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("data-online"))
+    })
+}
+
 /// Waits for the title's runtime on a thread of its own: the title looks for
 /// its saves long before the first tick.
 pub fn start(m: &Mod) {
-    if std::env::var_os("LARP_DATA_DIR").is_some() {
-        m.log("save: SixM-Pro LARP_DATA_DIR isolation active; skipping free_save container hijack");
+    if should_skip_free_save(
+        std::env::var_os("LARP_DATA_DIR").as_deref(),
+        std::env::var_os("SIXM_SKIP_FREE_SAVE").as_deref(),
+    ) {
+        m.log("save: SixM-Pro data-online isolation active; skipping free_save container hijack");
         return;
     }
     *lock(&MOD) = Some(m.clone());
+    *lock(&DATA_DIR) = Some(m.data_dir());
     // Nothing kept: loaded with the game, and not again while it runs.
     let before = std::env::var(KEPT).ok().and_then(|w| w.parse().ok()).map(Who::of);
     LOADS.store(before.is_none() && !story::was_up(m), Ordering::Release);
@@ -725,6 +759,7 @@ pub fn stop() {
     while INSIDE.load(Ordering::SeqCst) > 0 && Instant::now() < until {
         thread::sleep(Duration::from_millis(1));
     }
+    lock(&DATA_DIR).take();
     lock(&MOD).take();
 }
 
@@ -880,5 +915,38 @@ mod tests {
             assert_eq!(tell(&info, (&raw mut asked).cast()), 1);
         }
         assert_eq!(seen, ["Player", "SARC0015"]);
+    }
+
+    #[test]
+    fn skip_free_save_only_for_data_online_or_explicit_opt_out() {
+        use std::ffi::OsStr;
+        assert!(!should_skip_free_save(None, None));
+        assert!(!should_skip_free_save(Some(OsStr::new(r"D:\VODKA\data")), None));
+        assert!(!should_skip_free_save(Some(OsStr::new(r"D:\VODKA\data\")), None));
+
+        assert!(should_skip_free_save(Some(OsStr::new(r"D:\VODKA\data-online")), None));
+        assert!(should_skip_free_save(Some(OsStr::new(r"D:\VODKA\data-online\")), None));
+        assert!(should_skip_free_save(Some(OsStr::new(r"D:\VODKA\DATA-ONLINE")), None));
+
+        assert!(should_skip_free_save(None, Some(OsStr::new("1"))));
+        assert!(should_skip_free_save(Some(OsStr::new(r"D:\VODKA\data")), Some(OsStr::new("true"))));
+        assert!(!should_skip_free_save(Some(OsStr::new(r"D:\VODKA\data")), Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn cached_data_dir_avoids_off_thread_api_call() {
+        let mut called = false;
+        let resolved = resolve_data_dir(Some(Path::new(r"C:\larp\mods-data\sixm")), || {
+            called = true;
+            PathBuf::from("fallback")
+        });
+        assert_eq!(resolved, PathBuf::from(r"C:\larp\mods-data\sixm"));
+        assert!(!called);
+
+        let fallback_none = resolve_data_dir(None, || PathBuf::from("fallback-none"));
+        assert_eq!(fallback_none, PathBuf::from("fallback-none"));
+
+        let fallback_empty = resolve_data_dir(Some(Path::new("")), || PathBuf::from("fallback-empty"));
+        assert_eq!(fallback_empty, PathBuf::from("fallback-empty"));
     }
 }

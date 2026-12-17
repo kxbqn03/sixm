@@ -243,6 +243,20 @@ pub fn tick(m: &Mod) {
             Tone::Dim,
         )],
     );
+    p.row(
+        Band::Plain,
+        [(
+            0,
+            format!(
+                "联机: {}中心 · INSERT切房 · {}副驾 · F3刷车 · {}聊 · {}麦",
+                crate::keys::name(m, crate::keys::Action::Menu),
+                crate::keys::name(m, crate::keys::Action::Ride),
+                crate::keys::name(m, crate::keys::Action::Chat),
+                crate::keys::name(m, crate::keys::Action::Talk),
+            ),
+            Tone::Dim,
+        )],
+    );
 
     if !crate::ui::show_panel(m, Surface::Hud, &p) {
         m.show_panel(Surface::Hud, &p);

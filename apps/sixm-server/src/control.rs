@@ -139,6 +139,7 @@ fn world_json(w: &World) -> Value {
         "weather_name": ws["name"],
         "weather_mode": ws["mode"],
         "weather_interval_mins": ws["interval_mins"],
+        "weather_transition_secs": ws["transition_secs"],
         "weather_next_secs": ws["next_in_secs"],
         "weather_pool": ws["pool"],
         "ambient": w.ambient,
@@ -280,6 +281,7 @@ fn answer(
             };
             let weather_arg = req.get("weather").and_then(Value::as_str);
             let interval_mins = req.get("weather_interval_mins").and_then(Value::as_u64);
+            let transition_secs = req.get("weather_transition_secs").and_then(Value::as_u64);
             let pool = req.get("weather_pool").and_then(Value::as_array).map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
@@ -290,9 +292,14 @@ fn answer(
                 .get("weather_roll")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let instant = req
+                .get("instant")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| matches!(mode, Some(WeatherMode::Native)));
             let has_weather_cfg = mode.is_some()
                 || weather_arg.is_some()
                 || interval_mins.is_some()
+                || transition_secs.is_some()
                 || pool.is_some()
                 || roll;
 
@@ -301,7 +308,16 @@ fn answer(
             }
 
             if has_weather_cfg
-                && let Err(e) = weather::configure(handle, mode, weather_arg, interval_mins, pool, roll)
+                && let Err(e) = weather::configure(
+                    handle,
+                    mode,
+                    weather_arg,
+                    interval_mins,
+                    transition_secs,
+                    pool,
+                    roll,
+                    instant,
+                )
             {
                 return (err(e), id);
             }

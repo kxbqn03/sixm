@@ -133,6 +133,7 @@ pub struct Config {
     police: Option<bool>,
     weather_mode: Option<String>,
     weather_interval_mins: Option<u64>,
+    weather_transition_secs: Option<u64>,
     weather_pool: Option<Vec<String>>,
     welcome_msg: Option<String>,
     announce_msg: Option<String>,
@@ -243,6 +244,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("weather_interval_mins")
     {
         args.weather_interval_mins = Some(v);
+    }
+    if let Some(v) = c.weather_transition_secs
+        && !flag("weather_transition_secs")
+    {
+        args.weather_transition_secs = Some(v);
     }
     if let Some(v) = c.weather_pool
         && !flag("weather_pool")

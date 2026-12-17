@@ -183,6 +183,9 @@ struct Args {
     /// Interval in minutes between automatic weather rolls in `random` mode.
     #[arg(long)]
     weather_interval_mins: Option<u64>,
+    /// Duration in seconds for smooth weather transitions (default 60).
+    #[arg(long)]
+    weather_transition_secs: Option<u64>,
     /// Comma-separated weather names allowed during `random` mode.
     #[arg(long)]
     weather_pool: Option<String>,
@@ -441,6 +444,7 @@ fn main() {
                 w_mode,
                 args.weather.as_deref(),
                 args.weather_interval_mins,
+                args.weather_transition_secs,
                 w_pool,
             ) {
                 Ok(h) => h,

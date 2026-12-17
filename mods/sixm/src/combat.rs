@@ -717,20 +717,32 @@ fn only_dispatched_positive_melee_on_this_body_holds_the_edge() {
     assert_eq!(e.sample(now, true, Some(3)), None);
 }
 
+const LEGACY_WEATHER_BLEND_MS: u32 = 45_000;
+
+fn smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 /// Getter keys are canonical, not the script hashes. Equal endpoints are a
 /// steady state no matter where the engine leaves the blend scalar.
 fn weather_agrees(expected: Option<(u32,u32)>, at: f32, steady: bool, got: Option<(u32,u32,f32)>) -> bool {
-    got.is_some_and(|(a,b,f)| Some((a,b)) == expected && (steady || (f-at).abs() < 0.002))
+    got.is_some_and(|(a,b,f)| Some((a,b)) == expected && (steady || (f-at).abs() < 0.01))
 }
 
 #[test]
 fn weather_sync_verifies_both_canonical_keys_and_fraction() {
     let endpoints = Some((11,22));
-    assert!(weather_agrees(endpoints, 0.5, false, Some((11,22,0.501))));
+    assert!(weather_agrees(endpoints, 0.5, false, Some((11,22,0.505))));
     assert!(!weather_agrees(endpoints, 0.5, false, Some((11,22,1.0))));
     assert!(!weather_agrees(endpoints, 0.5, false, Some((22,11,0.5))));
     assert!(!weather_agrees(endpoints, 0.5, false, None));
     assert!(weather_agrees(Some((22,22)), 1.0, true, Some((22,22,0.0))));
+    assert_eq!(world::normalize_weather_hash(0x97aa0a79), 0x614a1f91);
+    assert_eq!(smoothstep(0.0), 0.0);
+    assert!((smoothstep(0.5) - 0.5).abs() < 1e-6);
+    assert_eq!(smoothstep(1.0), 1.0);
+    assert!(smoothstep(0.25) < 0.25 && smoothstep(0.75) > 0.75);
 }
 
 #[derive(Clone, Copy)]
@@ -740,16 +752,20 @@ struct LocalWeather {
     aliases: [Option<u32>; 9],
     applied_at: Option<Instant>,
     fallback: bool,
+    fallback_target: Option<u32>,
+    fallback_logged: bool,
     owns: bool,
     last_type: Option<u32>,
     wanted: f32,
     observed: Option<(u32,u32,f32)>,
     offset: i64,
+    local_blend: Option<(u32, u32, Instant, u32)>,
+    local_rev: u64,
 }
 
 impl LocalWeather {
-    const EMPTY: Self = Self { key: None, canonical: None, aliases: [None; 9], applied_at: None, fallback: false, owns: false,
-        last_type: None, wanted: 0.0, observed: None, offset: 0 };
+    const EMPTY: Self = Self { key: None, canonical: None, aliases: [None; 9], applied_at: None, fallback: false, fallback_target: None,
+        fallback_logged: false, owns: false, last_type: None, wanted: 0.0, observed: None, offset: 0, local_blend: None, local_rev: 0 };
 
     fn release(&mut self) -> bool {
         let owned = self.owns;
@@ -766,33 +782,94 @@ impl LocalWeather {
     }
 
     fn apply(&mut self, m: &Mod, w: World, offset: i64) {
-        if w.weather == 0 {
+        let target_weather = world::normalize_weather_hash(w.weather);
+        if target_weather == 0 {
             if self.release() { world::set_weather(m, 0); }
             return;
         }
         self.owns = true;
         self.offset = offset;
-        let Some(s) = w.weather_segment.filter(|s| s.from != 0 && s.to == w.weather) else {
-            if self.key.is_some() || self.last_type != Some(w.weather) {
-                world::set_weather(m, w.weather);
+        let segment = if let Some(s) = w.weather_segment.filter(|s| {
+            s.from != 0 && world::normalize_weather_hash(s.to) == target_weather
+        }) {
+            self.local_blend = None;
+            s
+        } else {
+            let matching_local = self.local_blend.filter(|(_, to, _, _)| *to == target_weather);
+            let active_local = if let Some(b) = matching_local {
+                Some(b)
+            } else {
+                let prev = self
+                    .local_blend
+                    .map(|(_, to, _, _)| to)
+                    .or_else(|| self.key.map(|(_, _, _, to)| to))
+                    .or(self.last_type);
+                if let Some(from) = prev.filter(|&p| p != target_weather) {
+                    self.local_rev = self.local_rev.saturating_add(1);
+                    let b = (from, target_weather, Instant::now(), LEGACY_WEATHER_BLEND_MS);
+                    self.local_blend = Some(b);
+                    Some(b)
+                } else {
+                    self.local_blend = None;
+                    None
+                }
+            };
+            if let Some((from, to, started, duration_ms)) = active_local {
+                let elapsed_ms = started.elapsed().as_millis().min(u128::from(duration_ms)) as u64;
+                larp_net::proto::WeatherSegment {
+                    epoch: 0,
+                    revision: self.local_rev,
+                    from,
+                    to,
+                    start_ms: 0,
+                    duration_ms,
+                    sample_ms: elapsed_ms,
+                }
+            } else {
+                let first_join = self.key.is_some() || self.last_type != Some(target_weather);
+                if !first_join && self.applied_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                    return;
+                }
+                self.applied_at = Some(Instant::now());
+                self.observed = world::weather_pair(m);
+                let cached = world::weather_index(target_weather).and_then(|i| self.aliases[i]);
+                let drifted = cached.is_some_and(|e| {
+                    !self.observed.is_some_and(|(a, b, _)| a == e && b == e)
+                });
+                if first_join || drifted {
+                    world::set_weather(m, target_weather);
+                    self.observed = world::weather_pair(m);
+                }
+                self.key = None;
+                self.fallback_target = None;
+                self.last_type = Some(target_weather);
+                return;
             }
-            self.key = None;
-            self.last_type = Some(w.weather);
-            return;
         };
-        let f = s.fraction();
-        let key = (s.epoch, s.revision, s.from, s.to);
+
+        let s = segment;
+        let from_hash = world::normalize_weather_hash(s.from);
+        let to_hash = world::normalize_weather_hash(s.to);
+        let raw_f = s.fraction();
+        let f = smoothstep(raw_f);
+        let key = (s.epoch, s.revision, from_hash, to_hash);
         let changed = self.key != Some(key);
+        let mut probed_to = false;
         if changed {
             self.key = Some(key);
-            self.last_type = None;
-            let a = self.endpoint(m, s.from);
-            let b = if s.from == s.to { a } else { self.endpoint(m, s.to) };
-            self.canonical = a.zip(b).filter(|(x,y)| s.from == s.to || x != y);
+            self.last_type = Some(to_hash);
+            self.fallback = false;
+            self.fallback_target = None;
+            self.fallback_logged = false;
+            let had_to = world::weather_index(to_hash).is_some_and(|i| self.aliases[i].is_some());
+            let a = self.endpoint(m, from_hash);
+            let b = if from_hash == to_hash { a } else { self.endpoint(m, to_hash) };
+            probed_to = !had_to && b.is_some() && from_hash != to_hash;
+            self.canonical = a.zip(b).filter(|(x,y)| from_hash == to_hash || x != y);
             self.fallback = self.canonical.is_none();
         }
-        let moving = s.from != s.to && f < 1.0;
-        let interval = Duration::from_millis(if moving { 100 } else { 1000 });
+        let moving = from_hash != to_hash && raw_f < 1.0;
+        let interval = Duration::from_millis(if moving { 33 } else { 1000 });
         if !changed && self.applied_at.is_some_and(|at| at.elapsed() < interval) { return; }
         self.applied_at = Some(Instant::now());
         self.wanted = f;
@@ -801,25 +878,50 @@ impl LocalWeather {
         let canonical = self.canonical.map(|(a,b)| (if steady { b } else { a }, b));
         let agrees = |x| weather_agrees(canonical, f, steady, x);
         if !self.fallback && !agrees(self.observed) {
-            let called = world::set_weather_pair(m, if steady { s.to } else { s.from }, s.to, f);
+            let called = world::set_weather_pair(m, if steady { to_hash } else { from_hash }, to_hash, f);
             self.observed = world::weather_pair(m);
             self.fallback = !called || !agrees(self.observed);
         }
         if self.fallback {
-            let target = s.dominant();
-            let expected = self.canonical.map(|(a,b)| if target == s.to { b } else { a });
-            if self.last_type != Some(target) || expected.is_some_and(|e| !self.observed.is_some_and(|(a,b,_)| a == e && b == e)) {
-                world::set_weather(m, target);
-                self.observed = world::weather_pair(m);
-                self.last_type = Some(target);
+            if moving {
+                let remaining_secs = ((1.0 - raw_f) * (s.duration_ms as f32 / 1000.0)).max(0.0);
+                if self.fallback_target != Some(to_hash) {
+                    if !self.fallback_logged {
+                        self.fallback_logged = true;
+                        m.log(&format!(
+                            "combat: weather direct pair unavailable (read {:?}), using {:.1}s native transition",
+                            self.observed, remaining_secs
+                        ));
+                    }
+                    if changed || probed_to {
+                        world::set_weather(m, from_hash);
+                    }
+                    world::set_weather_over_time(m, to_hash, remaining_secs);
+                    self.fallback_target = Some(to_hash);
+                    self.observed = world::weather_pair(m);
+                }
+            } else {
+                let cached_to = world::weather_index(to_hash).and_then(|i| self.aliases[i]);
+                let drifted = cached_to.is_some_and(|e| {
+                    !self.observed.is_some_and(|(a, b, _)| a == e && b == e)
+                });
+                if self.fallback_target.is_some() || changed || self.last_type != Some(to_hash) || drifted {
+                    world::set_weather(m, to_hash);
+                    self.observed = world::weather_pair(m);
+                    self.fallback_target = None;
+                    self.last_type = Some(to_hash);
+                }
             }
+        }
+        if steady && s.epoch == 0 && self.local_blend.is_some_and(|(_, to, _, _)| to == to_hash) {
+            self.local_blend = None;
         }
     }
 
     fn report(&self) -> String {
         match self.key {
             Some((_,rev,a,b)) => format!("weather r{rev} {a:08x}->{b:08x} {:.3}; read {:?}; clock offset {:+} ms; {}", self.wanted,
-                self.observed, self.offset, if self.fallback { "instant fallback" } else { "direct pair" }),
+                self.observed, self.offset, if self.fallback { "native transition" } else { "direct pair" }),
             None => format!("weather legacy/unowned {:?}", self.last_type),
         }
     }

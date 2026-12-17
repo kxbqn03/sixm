@@ -1154,7 +1154,14 @@ pub fn tick(m: &Mod) {
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                 }
                 Event::Connected { .. } => {
-                    crate::ui::notify(&m, &format!("sixm: {e}"), 3000);
+                    let hint = format!(
+                        "已连接房间 · [{}]房间中心 · [END]雷达 · [{}]同乘副驾 · [INSERT]切房 · [{}]聊天 · [{}]语音",
+                        crate::keys::name(m, crate::keys::Action::Menu),
+                        crate::keys::name(m, crate::keys::Action::Ride),
+                        crate::keys::name(m, crate::keys::Action::Chat),
+                        crate::keys::name(m, crate::keys::Action::Talk),
+                    );
+                    crate::ui::notify(&m, &hint, 6000);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Good);
                 }
                 Event::Joined(p) => {
